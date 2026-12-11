@@ -118,6 +118,14 @@ func (k *Kubernetes) identity(ctx context.Context, token string) (manager.Identi
 	return manager.Identity{Principal: "k8s:" + name + ":" + account, Namespace: name}, nil
 }
 
+func (k *Kubernetes) ReviewToken(ctx context.Context, token string) (manager.Identity, error) {
+	if k.Audience == "" || token == "" || len(token) > 16<<10 ||
+		strings.ContainsAny(token, " \t\r\n") || issuer(token) == "" {
+		return manager.Identity{}, denied()
+	}
+	return k.identity(ctx, token)
+}
+
 func (a *Auth) spiffe(state *tls.ConnectionState) (manager.Identity, error) {
 	if state == nil || len(state.PeerCertificates) == 0 || a.TrustDomain == "" {
 		return manager.Identity{}, denied()

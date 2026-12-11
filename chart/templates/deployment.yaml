@@ -1,6 +1,7 @@
 {{- $name := include "secret-manager.fullname" . -}}
 {{- $db := include "secret-manager.cnpg" . -}}
 {{- if not (has .Values.encryptionSuite (list "aes-256-gcm" "kuznyechik-mgm")) -}}{{ fail "invalid encryptionSuite" }}{{- end -}}
+{{- if and .Values.vaultCompat.enabled (not .Values.tokenReview.enabled) -}}{{ fail "vaultCompat requires tokenReview" }}{{- end -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -73,14 +74,17 @@ spec:
               value: {{ required "oidc.publicOrigin is required when OIDC is enabled" .Values.oidc.publicOrigin | quote }}
             - name: OIDC_CLIENT_ID
               value: {{ required "oidc.clientID is required when OIDC is enabled" .Values.oidc.clientID | quote }}
+            - name: OIDC_SHTURVAL_COMPAT
+              value: {{ .Values.oidc.shturvalCompat | quote }}
             - name: OIDC_ADMIN_SUBJECTS
               value: {{ required "at least one OIDC administrator subject is required" (join "," .Values.oidc.adminSubjects) | quote }}
             {{- if .Values.oidc.clientSecretRef }}
-            - name: OIDC_CLIENT_SECRET
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.oidc.clientSecretRef }}
-                  key: {{ .Values.oidc.clientSecretKey }}
+            - name: OIDC_CLIENT_SECRET_FILE
+              value: /etc/manager/oidc-client/client-secret
+            {{- end }}
+            {{- if .Values.oidc.caSecretRef }}
+            - name: SSL_CERT_FILE
+              value: /etc/manager/oidc-ca/ca.crt
             {{- end }}
             {{- end }}
             {{- if .Values.tokenReview.enabled }}
@@ -89,6 +93,8 @@ spec:
             {{- end }}
             - name: KUBERNETES_NAMESPACE_DISCOVERY
               value: {{ .Values.namespaceDiscovery.enabled | quote }}
+            - name: VAULT_COMPAT_ENABLED
+              value: {{ .Values.vaultCompat.enabled | quote }}
             {{- if .Values.kms.enabled }}
             - name: KMS_SOCKET
               value: {{ .Values.kms.socket | quote }}
@@ -121,6 +127,12 @@ spec:
           volumeMounts:
             - {name: tls, mountPath: /etc/manager/tls, readOnly: true}
             - {name: pgca, mountPath: /etc/manager/postgres, readOnly: true}
+            {{- if and .Values.oidc.issuer .Values.oidc.clientSecretRef }}
+            - {name: oidc-client, mountPath: /etc/manager/oidc-client, readOnly: true}
+            {{- end }}
+            {{- if and .Values.oidc.issuer .Values.oidc.caSecretRef }}
+            - {name: oidc-ca, mountPath: /etc/manager/oidc-ca, readOnly: true}
+            {{- end }}
             {{- if .Values.kms.enabled }}
             - {name: kms, mountPath: /var/run/kms, readOnly: true}
             {{- end }}
@@ -147,6 +159,19 @@ spec:
             secretName: {{ required "database.caSecret is required" .Values.database.caSecret }}
             items: [{key: {{ .Values.database.caKey }}, path: ca.crt}]
             {{- end }}
+        {{- if and .Values.oidc.issuer .Values.oidc.clientSecretRef }}
+        - name: oidc-client
+          secret:
+            secretName: {{ .Values.oidc.clientSecretRef }}
+            defaultMode: 0440
+            items: [{key: {{ .Values.oidc.clientSecretKey | quote }}, path: client-secret}]
+        {{- end }}
+        {{- if and .Values.oidc.issuer .Values.oidc.caSecretRef }}
+        - name: oidc-ca
+          secret:
+            secretName: {{ .Values.oidc.caSecretRef }}
+            items: [{key: {{ .Values.oidc.caSecretKey | quote }}, path: ca.crt}]
+        {{- end }}
         {{- if .Values.kms.enabled }}
         - name: kms
           emptyDir: {medium: Memory}

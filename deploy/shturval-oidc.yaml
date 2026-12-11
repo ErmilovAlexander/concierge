@@ -1,0 +1,7 @@
+apiVersion: auth.shturval.tech/v1beta1
+kind: AuthOidcClient
+metadata:
+  name: concierge-sso
+  namespace: security
+spec:
+  providerType: shturval

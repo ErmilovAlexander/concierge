@@ -46,14 +46,19 @@ func TestPostgresLifecycle(t *testing.T) {
 		t.Fatalf("initialize: %v", err)
 	}
 	parts := initialized.Shares
+	defer func() {
+		for _, part := range parts {
+			clear(part)
+		}
+	}()
 	if _, err := first.ConfirmInitialize(admin, &api.ConfirmInitializeRequest{SetupId: initialized.SetupId,
 		Shares: [][]byte{append([]byte(nil), parts[0]...), append([]byte(nil), parts[1]...)}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := second.Unseal(admin, &api.UnsealRequest{Share: parts[1]}); err != nil {
+	if _, err := second.Unseal(admin, &api.UnsealRequest{Share: append([]byte(nil), parts[1]...)}); err != nil {
 		t.Fatal(err)
 	}
-	if state, err := second.Unseal(admin, &api.UnsealRequest{Share: parts[2]}); err != nil || state.Sealed {
+	if state, err := second.Unseal(admin, &api.UnsealRequest{Share: append([]byte(nil), parts[2]...)}); err != nil || state.Sealed {
 		t.Fatalf("unseal another replica: %v", err)
 	}
 	project, err := first.CreateProject(admin, &api.CreateProjectRequest{
@@ -142,5 +147,45 @@ func TestPostgresLifecycle(t *testing.T) {
 	}
 	if value, err := read(second, workload, 0); err != nil || string(value.Value) != "old-data" {
 		t.Fatalf("replica with an active key failed to serve the same version: %v", err)
+	}
+
+	const fixtureJWT = "verified-service-account-token"
+	if _, err := second.IssueVaultSession(other, project.Id, []byte(fixtureJWT)); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("cross-namespace operator login: %v", err)
+	}
+	session, err := second.IssueVaultSession(workload, project.Id, []byte(fixtureJWT))
+	if err != nil {
+		t.Fatalf("issue operator token: %v", err)
+	}
+	if _, err := restarted.OpenVaultSession(ctx, session.Token); status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("sealed replica accepted operator token: %v", err)
+	}
+	if _, err := restarted.Unseal(admin, &api.UnsealRequest{Share: parts[0]}); err != nil {
+		t.Fatal(err)
+	}
+	if state, err := restarted.Unseal(admin, &api.UnsealRequest{Share: parts[2]}); err != nil || state.Sealed {
+		t.Fatalf("recover replica: %v", err)
+	}
+	tokenLookup, err := restarted.OpenVaultSession(ctx, session.Token)
+	if err != nil || tokenLookup.Project != project.Id || tokenLookup.Principal != Actor(workload).Principal ||
+		string(tokenLookup.JWT) != fixtureJWT {
+		t.Fatalf("operator token lookup: %v", err)
+	}
+	clear(tokenLookup.JWT)
+	if err := second.RevokeVaultSession(ctx, session.Token); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := restarted.OpenVaultSession(ctx, session.Token); status.Code(err) != codes.Unauthenticated {
+		t.Fatalf("revoked operator token accepted: %v", err)
+	}
+	expiring, err := second.IssueVaultSession(workload, project.Id, []byte(fixtureJWT))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = pool.Exec(ctx, "UPDATE vault_client_tokens SET expires_at = now() - interval '1 second' WHERE id = $1::text::uuid", expiring.Accessor); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = second.OpenVaultSession(ctx, expiring.Token); status.Code(err) != codes.Unauthenticated {
+		t.Fatalf("expired operator token accepted: %v", err)
 	}
 }

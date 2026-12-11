@@ -88,8 +88,24 @@ func serve(ctx context.Context) error {
 		if len(admins) == 0 || os.Getenv("OIDC_CLIENT_ID") == "" {
 			return errors.New("OIDC requires client ID and administrator subject")
 		}
-		identities.OIDC, err = auth.ConnectOIDC(startup, issuer, os.Getenv("OIDC_CLIENT_ID"), os.Getenv("OIDC_CLIENT_SECRET"),
-			os.Getenv("PUBLIC_ORIGIN"))
+		clientSecret := os.Getenv("OIDC_CLIENT_SECRET")
+		if path := os.Getenv("OIDC_CLIENT_SECRET_FILE"); path != "" {
+			secret, err := os.ReadFile(path)
+			if err != nil {
+				return errors.New("OIDC client secret file unavailable")
+			}
+			clientSecret = strings.TrimRight(string(secret), "\r\n")
+			clear(secret)
+			if clientSecret == "" {
+				return errors.New("OIDC client secret file is empty")
+			}
+		}
+		shturvalCompat, err := strconv.ParseBool(setting("OIDC_SHTURVAL_COMPAT", "false"))
+		if err != nil {
+			return errors.New("OIDC_SHTURVAL_COMPAT must be a boolean")
+		}
+		identities.OIDC, err = auth.ConnectOIDC(startup, issuer, os.Getenv("OIDC_CLIENT_ID"), clientSecret,
+			os.Getenv("PUBLIC_ORIGIN"), shturvalCompat)
 		if err != nil {
 			return errors.New("OIDC discovery or configuration failed")
 		}
@@ -108,6 +124,13 @@ func serve(ctx context.Context) error {
 		if discovery {
 			namespaces = identities.Kube
 		}
+	}
+	vaultCompat, err := strconv.ParseBool(setting("VAULT_COMPAT_ENABLED", "false"))
+	if err != nil {
+		return errors.New("VAULT_COMPAT_ENABLED must be a boolean")
+	}
+	if vaultCompat && audience == "" {
+		return errors.New("Vault compatibility requires Kubernetes TokenReview")
 	}
 	var kmsClient seal.KMS
 	if socket := os.Getenv("KMS_SOCKET"); socket != "" {
@@ -157,7 +180,7 @@ func serve(ctx context.Context) error {
 	defer func() { cancel(); <-tickDone }()
 
 	errs := make(chan error, 3)
-	public, rpc, err := endpoint(ctx, m, identities, false)
+	public, rpc, err := endpoint(ctx, m, identities, false, vaultCompat)
 	if err != nil {
 		return err
 	}
@@ -180,7 +203,7 @@ func serve(ctx context.Context) error {
 			return err
 		}
 		defer source.Close()
-		spiffeServer, spiffeRPC, err := endpoint(ctx, m, identities, true)
+		spiffeServer, spiffeRPC, err := endpoint(ctx, m, identities, true, false)
 		if err != nil {
 			return err
 		}
@@ -219,7 +242,7 @@ func serve(ctx context.Context) error {
 	return err
 }
 
-func endpoint(ctx context.Context, service *manager.Manager, identities *auth.Auth, spiffe bool) (*http.Server, *grpc.Server, error) {
+func endpoint(ctx context.Context, service *manager.Manager, identities *auth.Auth, spiffe, vaultCompat bool) (*http.Server, *grpc.Server, error) {
 	rpc := grpc.NewServer(grpc.UnaryInterceptor(identities.Interceptor(spiffe)), grpc.MaxRecvMsgSize(1<<20),
 		grpc.MaxSendMsgSize(8<<20))
 	api.RegisterManagerServer(rpc, service)
@@ -233,6 +256,9 @@ func endpoint(ctx context.Context, service *manager.Manager, identities *auth.Au
 	mux := http.NewServeMux()
 	mux.Handle("/v1/", identities.HTTP(gateway, spiffe))
 	mux.Handle("/eso/", identities.HTTP(provider.ESO(service), spiffe))
+	if vaultCompat {
+		provider.Vault(mux, service, identities.Kube.ReviewToken)
+	}
 	if !spiffe {
 		mux.Handle("/", web.Handler())
 		if identities.OIDC != nil {

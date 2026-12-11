@@ -33,7 +33,7 @@ async function redirects(step) {
 
 const index = await request('/');
 assert.equal(index.result.status, 200);
-assert.match(await index.result.text(), /Secret Manager/);
+assert.match(await index.result.text(), /Консьержка/);
 const app = await request('/app.js');
 assert.equal(app.result.status, 200);
 const unauthorized = await request('/v1/projects');

@@ -4,6 +4,8 @@ cnpg:
 metrics:
   enabled: true
 encryptionSuite: kuznyechik-mgm
+vaultCompat:
+  enabled: true
 kms:
   enabled: true
   sidecar:

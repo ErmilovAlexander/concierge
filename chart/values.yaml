@@ -6,12 +6,32 @@ image:
   pullPolicy: IfNotPresent
 imagePullSecrets: []
 tlsSecret: secret-manager-tls
+ingress:
+  enabled: false
+  className: ""
+  host: ""
+  tlsSecret: ""
+  annotations: {}
+gateway:
+  enabled: false
+  host: ""
+  parentRef:
+    name: ""
+    namespace: ""
+    kind: Gateway
+    sectionName: ""
+  backendTLS:
+    hostname: ""
+    caConfigMap: ""
 oidc:
   issuer: ""
   publicOrigin: ""
   clientID: ""
   clientSecretRef: ""
   clientSecretKey: client-secret
+  caSecretRef: ""
+  caSecretKey: ca.crt
+  shturvalCompat: false
   adminSubjects: []
 encryptionSuite: aes-256-gcm
 tokenReview:
@@ -19,6 +39,8 @@ tokenReview:
   audience: secret-manager
 namespaceDiscovery:
   enabled: true
+vaultCompat:
+  enabled: false
 database:
   secretName: secret-manager-postgres
   secretKey: uri

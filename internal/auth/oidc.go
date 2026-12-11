@@ -2,13 +2,17 @@ package auth
 
 import (
 	"context"
+	"crypto/cipher"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
+	"time"
 
 	"example.com/secret-manager/internal/manager"
 	"github.com/coreos/go-oidc/v3/oidc"
@@ -21,13 +25,16 @@ const sessionName = "__Host-manager-session"
 const flowName = "__Host-manager-login"
 
 type OIDC struct {
-	issuer   string
-	origin   string
-	verifier *oidc.IDTokenVerifier
-	client   oauth2.Config
+	issuer         string
+	origin         string
+	provider       *oidc.Provider
+	verifier       *oidc.IDTokenVerifier
+	client         oauth2.Config
+	sessionCipher  cipher.AEAD
+	shturvalCompat bool
 }
 
-func ConnectOIDC(ctx context.Context, issuer, clientID, clientSecret, origin string) (*OIDC, error) {
+func ConnectOIDC(ctx context.Context, issuer, clientID, clientSecret, origin string, shturvalCompat bool) (*OIDC, error) {
 	for _, raw := range []string{issuer, origin} {
 		u, err := url.Parse(raw)
 		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Fragment != "" || u.RawQuery != "" {
@@ -41,7 +48,20 @@ func ConnectOIDC(ctx context.Context, issuer, clientID, clientSecret, origin str
 	if err != nil {
 		return nil, err
 	}
-	return &OIDC{issuer: issuer, origin: origin, verifier: provider.Verifier(&oidc.Config{ClientID: clientID}),
+	if shturvalCompat {
+		var metadata struct {
+			ChallengeMethods []string `json:"code_challenge_methods_supported"`
+		}
+		if clientSecret == "" || provider.Claims(&metadata) != nil || !slices.Contains(metadata.ChallengeMethods, "S256") {
+			return nil, errors.New("Shturval compatibility requires a confidential client and advertised S256 support")
+		}
+	}
+	sessionCipher, err := newSessionCipher(clientSecret, issuer+"\x00"+clientID+"\x00"+origin)
+	if err != nil {
+		return nil, err
+	}
+	return &OIDC{issuer: issuer, origin: origin, provider: provider,
+		verifier: provider.Verifier(&oidc.Config{ClientID: clientID}), sessionCipher: sessionCipher, shturvalCompat: shturvalCompat,
 		client: oauth2.Config{ClientID: clientID, ClientSecret: clientSecret, Endpoint: provider.Endpoint(),
 			RedirectURL: origin + "/auth/callback", Scopes: []string{oidc.ScopeOpenID}}}, nil
 }
@@ -51,6 +71,10 @@ func (o *OIDC) identity(ctx context.Context, raw string) (manager.Identity, erro
 	if err != nil {
 		return manager.Identity{}, denied()
 	}
+	return o.tokenIdentity(token)
+}
+
+func (o *OIDC) tokenIdentity(token *oidc.IDToken) (manager.Identity, error) {
 	if len(token.Audience) > 1 {
 		var extra struct {
 			AuthorizedParty string `json:"azp"`
@@ -74,6 +98,9 @@ func (o *OIDC) session(r *http.Request) (manager.Identity, error) {
 	if err != nil {
 		return manager.Identity{}, denied()
 	}
+	if o.sessionCipher != nil {
+		return decodeBrowserSession(o.sessionCipher, cookie.Value)
+	}
 	return o.identity(r.Context(), cookie.Value)
 }
 
@@ -90,9 +117,14 @@ func cookie(w http.ResponseWriter, name, value string, maxAge int, sameSite http
 
 func (o *OIDC) Routes(mux *http.ServeMux, isAdmin func(manager.Identity) bool) {
 	mux.HandleFunc("GET /auth/login", func(w http.ResponseWriter, r *http.Request) {
-		state, nonce, verifier := randomState(), randomState(), oauth2.GenerateVerifier()
+		state, nonce, verifier := randomState(), "", oauth2.GenerateVerifier()
+		options := []oauth2.AuthCodeOption{oauth2.S256ChallengeOption(verifier)}
+		if !o.shturvalCompat {
+			nonce = randomState()
+			options = append(options, oidc.Nonce(nonce))
+		}
 		cookie(w, flowName, strings.Join([]string{state, nonce, verifier}, "."), 300, http.SameSiteLaxMode)
-		http.Redirect(w, r, o.client.AuthCodeURL(state, oidc.Nonce(nonce), oauth2.S256ChallengeOption(verifier)), http.StatusFound)
+		http.Redirect(w, r, o.client.AuthCodeURL(state, options...), http.StatusFound)
 	})
 	mux.HandleFunc("GET /auth/callback", func(w http.ResponseWriter, r *http.Request) {
 		flow, err := r.Cookie(flowName)
@@ -111,17 +143,12 @@ func (o *OIDC) Routes(mux *http.ServeMux, isAdmin func(manager.Identity) bool) {
 			http.Error(w, "OIDC exchange failed", http.StatusUnauthorized)
 			return
 		}
-		raw, _ := token.Extra("id_token").(string)
-		id, err := o.verifier.Verify(r.Context(), raw)
-		if err != nil || id.Nonce != pieces[1] || len(raw) > 3800 {
+		session, err := o.loginSession(r.Context(), token, pieces[1])
+		if err != nil || session == "" {
 			http.Error(w, "OIDC session invalid", http.StatusUnauthorized)
 			return
 		}
-		if _, err := o.identity(r.Context(), raw); err != nil {
-			http.Error(w, "OIDC session invalid", http.StatusUnauthorized)
-			return
-		}
-		cookie(w, sessionName, raw, 0, http.SameSiteLaxMode)
+		cookie(w, sessionName, session, 0, http.SameSiteLaxMode)
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 	})
 	mux.HandleFunc("GET /auth/me", func(w http.ResponseWriter, r *http.Request) {
@@ -145,4 +172,60 @@ func (o *OIDC) Routes(mux *http.ServeMux, isAdmin func(manager.Identity) bool) {
 		cookie(w, sessionName, "", -1, http.SameSiteLaxMode)
 		w.WriteHeader(http.StatusNoContent)
 	})
+}
+
+func (o *OIDC) loginSession(ctx context.Context, token *oauth2.Token, nonce string) (string, error) {
+	raw, _ := token.Extra("id_token").(string)
+	if raw != "" {
+		id, err := o.verifier.Verify(ctx, raw)
+		if err != nil {
+			slog.Warn("OIDC callback rejected", "reason", "ID token verification failed")
+			return "", denied()
+		}
+		if id.Nonce != nonce {
+			slog.Warn("OIDC callback rejected", "reason", "ID token nonce mismatch", "nonce_present", id.Nonce != "")
+			return "", denied()
+		}
+		identity, err := o.tokenIdentity(id)
+		if err != nil {
+			slog.Warn("OIDC callback rejected", "reason", "invalid subject or authorized party")
+			return "", err
+		}
+		if o.sessionCipher != nil {
+			return encodeBrowserSession(o.sessionCipher, identity, id.Expiry), nil
+		}
+		if len(raw) > 3800 {
+			slog.Warn("OIDC callback rejected", "reason", "public client ID token exceeds cookie limit")
+			return "", denied()
+		}
+		return raw, nil
+	}
+	if !o.shturvalCompat || nonce != "" {
+		slog.Warn("OIDC callback rejected", "reason", "ID token missing")
+		return "", denied()
+	}
+	// Authn can return a signed access token without an ID token. Only accept
+	// one issued to this client and confirm its subject using the issuer's UserInfo.
+	access, err := o.verifier.Verify(ctx, token.AccessToken)
+	if err != nil {
+		slog.Warn("OIDC callback rejected", "reason", "Shturval access token verification failed")
+		return "", denied()
+	}
+	identity, err := o.tokenIdentity(access)
+	if err != nil {
+		return "", err
+	}
+	info, err := o.provider.UserInfo(ctx, oauth2.StaticTokenSource(token))
+	if err != nil || info.Subject != access.Subject {
+		slog.Warn("OIDC callback rejected", "reason", "Shturval UserInfo did not confirm the subject")
+		return "", denied()
+	}
+	expires := access.Expiry
+	if !token.Expiry.IsZero() && token.Expiry.Before(expires) {
+		expires = token.Expiry
+	}
+	if !expires.After(time.Now()) {
+		return "", denied()
+	}
+	return encodeBrowserSession(o.sessionCipher, identity, expires), nil
 }

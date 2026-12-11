@@ -26,6 +26,25 @@ function Action({ children, onClick, kind = 'quiet', type = 'button', disabled }
   return <button className={kind} type={type} onClick={onClick} disabled={disabled}>{children}</button>;
 }
 
+function DoorMark() {
+  return <span className="door-mark" aria-hidden="true">
+    <span className="door-panel"><span className="door-lock" /></span>
+  </span>;
+}
+
+function SignIn() {
+  return <main className="entry">
+    <div className="entry-content">
+      <h1>Управление секретами</h1>
+      <p>Войдите через систему единого входа вашей организации.</p>
+      <a className="primary entry-action" href="/auth/login">
+        Войти через SSO <span aria-hidden="true">→</span>
+      </a>
+    </div>
+    <div className="entry-art" aria-hidden="true"><DoorMark /></div>
+  </main>;
+}
+
 function App() {
   const [system, setSystem] = useState(null);
   const [session, setSession] = useState(undefined);
@@ -43,15 +62,17 @@ function App() {
     call('/auth/me').then(setSession).catch(() => setSession(null));
   }, []);
   return <>
-    <header className="top"><div className="brand"><span className="mark" aria-hidden="true">◆</span>Secret Manager</div>
+    <header className="top"><div className="brand"><DoorMark />Консьержка</div>
       <div className="top-actions">
-        {system && <span className={'health ' + (system.sealed ? 'sealed' : '')}>{system.sealed ? 'Запечатан' : 'Активен'}</span>}
+        {system && <span role="status" className={'health ' + (system.sealed ? 'sealed' : '')}>
+          {!system.initialized ? 'Не настроена' : system.sealed ? 'Запечатана' : 'Распечатана'}
+        </span>}
         {session && <Action onClick={() => run(async () => { await call('/auth/logout', 'POST'); location.assign('/'); })}>Выйти</Action>}
       </div>
     </header>
     {error && <div className="error" role="alert">{error}</div>}
-    {session === undefined ? <p className="center">Загрузка…</p> :
-      !session ? <main className="setup"><h1>Управление секретами</h1><p>Войдите через корпоративный OIDC.</p><a className="primary" href="/auth/login">Войти</a></main> :
+    {session === undefined ? <p className="center" role="status">Загрузка…</p> :
+      !session ? <SignIn /> :
       !system ? <main className="setup"><Action onClick={() => run(refresh)}>Обновить статус</Action></main> :
       !system.initialized || system.sealed ? <Setup {...{ system, setSystem, session, run, pending, refresh }} /> :
       <Dashboard {...{ session, run, pending }} namespaceDiscovery={system.namespaceDiscovery} />}
@@ -73,7 +94,7 @@ function Setup({ system, setSystem, session, run, pending, refresh }) {
       setTimeout(() => URL.revokeObjectURL(file), 1000);
     };
     return <main className="setup"><h1>Сохраните доли ключа</h1>
-      <p>Передайте каждый файл отдельному администратору. Для распечатывания понадобятся {setup.system.threshold} доли.</p>
+      <p>Передайте каждый файл отдельному администратору. Для распечатывания соберите кворум из {setup.system.threshold} долей.</p>
       <ol className="shares">{setup.shares.map((share, index) => <li key={index}><code>{share}</code>
         <Action onClick={() => savePart(share, index)}>Скачать</Action></li>)}</ol>
       <form onSubmit={event => {
@@ -113,7 +134,8 @@ function Setup({ system, setSystem, session, run, pending, refresh }) {
 
   return <main className="setup"><h1>Распечатывание</h1>
     {system.mode === shamir ? <>
-      <p>Собрано долей на этой реплике: {system.progress} из {system.threshold}.</p>
+      <p>На этой реплике собрано {system.progress} из {system.threshold} долей.</p>
+      <progress value={system.progress} max={system.threshold} aria-label="Собрано долей" />
       <form onSubmit={event => {
         event.preventDefault();
         const form = event.currentTarget;
@@ -170,7 +192,7 @@ function Dashboard({ session, run, pending, namespaceDiscovery }) {
           </select> : <input name="namespace" required />}</label>
         <Action kind="primary" type="submit" disabled={pending || (namespaceDiscovery && !namespaces?.length)}>Создать</Action>
       </form>}
-      <nav aria-label="Проекты">{projects.map(item => <button key={item.id} className={'project ' + (item.id === selected ? 'current' : '')}
+      <nav aria-label="Проекты">{projects.map(item => <button type="button" key={item.id} aria-pressed={item.id === selected} className={'project ' + (item.id === selected ? 'current' : '')}
         onClick={() => { setSelected(item.id); setTab('secrets'); }}>
         <strong>{item.name}</strong><small>{item.environment} / {item.namespace}</small>
       </button>)}</nav>
@@ -178,7 +200,7 @@ function Dashboard({ session, run, pending, namespaceDiscovery }) {
     <main className="workspace">{project ? <>
       <div className="project-title"><div><p className="muted">{project.environment} / {project.namespace}</p><h1>{project.name}</h1></div>
         <small title="Идентификатор проекта">{project.id}</small></div>
-      <nav className="tabs" aria-label="Разделы проекта">{tabs.map(([id, label]) => <button className={tab === id ? 'current' : ''} key={id}
+      <nav className="tabs" aria-label="Разделы проекта">{tabs.map(([id, label]) => <button type="button" aria-pressed={tab === id} className={tab === id ? 'current' : ''} key={id}
         onClick={() => setTab(id)}>{label}</button>)}</nav>
       {tab === 'secrets' && <Secrets key={selected} project={selected} {...{ run, pending }} />}
       {tab === 'grants' && <Grants key={selected} project={selected} {...{ run, pending }} />}
@@ -235,7 +257,7 @@ function Secrets({ project, run, pending }) {
     </form>}
     <div className="split"><div className="panel list">
       {secrets.length === 0 && <p className="muted">В проекте пока нет секретов.</p>}
-      {secrets.map(row => <button key={row.name} className={'row ' + (active === row.name ? 'current' : '')}
+      {secrets.map(row => <button type="button" key={row.name} aria-pressed={active === row.name} className={'row ' + (active === row.name ? 'current' : '')}
         onClick={() => { setEdit(false); run(() => select(row.name)); }}><strong>{row.name}</strong><span>v{row.currentVersion}</span></button>)}
       {cursor && <Action onClick={() => run(() => load(cursor))}>Ещё</Action>}
     </div>

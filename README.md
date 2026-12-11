@@ -1,4 +1,4 @@
-# concierge
+# Консьержка
 Lightweight, HA secrets management service for Kubernetes backed by PostgreSQL. Features Shamir's Secret Sharing, KMS v2 auto-unseal, CloudEvents audit logs, and native integration with ESO, CSI Driver, and VictoriaMetrics.
 
 ## 1. Данные, шифрование и API
@@ -85,6 +85,16 @@ erDiagram
 
 Так же как Concierge, Vault поддерживает прямой API и доставку через CSI. При прямом запросе в Vault приложение сначала обменивает токен ServiceAccount на токен Vault, затем читает секрет с этим токеном. Vault Agent Injector может выполнить вход и записать секрет в файл за приложение. При прямом запросе в Concierge сервер принимает сам короткоживущий токен ServiceAccount и проверяет его через Kubernetes TokenReview. [Vault Kubernetes Auth](https://developer.hashicorp.com/vault/docs/auth/kubernetes) · [Vault Agent Injector](https://developer.hashicorp.com/vault/docs/deploy/kubernetes/injector) · [Vault CSI Provider](https://developer.hashicorp.com/vault/docs/deploy/kubernetes/csi)
 
+### HashiCorp Vault Secrets Operator
+
+Для периодической синхронизации через `VaultStaticSecret` включите `vaultCompat.enabled: true` в Helm. Адаптер использует `tokenReview.enabled: true`, вход Kubernetes в mount `kubernetes` и чтение KV v2 из mount `kv`. [Ресурсы VSO для подключения к Vault](https://developer.hashicorp.com/vault/docs/deploy/kubernetes/vso/sources/vault)
+
+В [примере манифеста](deploy/vault-static-secret.yaml) задайте HTTPS-адрес Concierge и Kubernetes Secret с CA в ключе `ca.crt`. Выдайте `k8s:<namespace>:concierge-vso` роль `reader` в нужном проекте. В `VaultAuth.spec.kubernetes.role` укажите UUID этого проекта, а в `VaultStaticSecret.spec.path` — `<uuid проекта>/<имя секрета>`. Аудитория ServiceAccount должна совпадать с `tokenReview.audience`.
+
+VSO получает токен Concierge на срок до пяти минут. Каждый запрос чтения повторно проверяет исходный ServiceAccount через Kubernetes TokenReview и применяет RBAC проекта. JSON-объект отдаётся как набор полей, текст как `value`, двоичные данные как `value_base64`. Период обновления задаёт `refreshAfter`. При запечатанном Concierge VSO получает ошибку чтения, последняя синхронизированная копия остаётся доступной в Kubernetes Secret. [KV v2 API](https://developer.hashicorp.com/vault/api-docs/secret/kv/kv-v2)
+
+Адаптер предназначен для `VaultConnection`, `VaultAuth` с методом Kubernetes и обычного периодического `VaultStaticSecret`. Динамические секреты, PKI, события Vault, Transit и Vault Enterprise namespaces выходят за пределы этого интерфейса.
+
 ### Выбор алгоритма
 
 В Helm задайте `encryptionSuite: kuznyechik-mgm` для «Кузнечика» или `encryptionSuite: aes-256-gcm` для AES. При запуске Go-бинарника используется переменная `ENCRYPTION_SUITE`. После обновления Deployment алгоритм применяется к новым версиям. Предыдущие версии читаются по своему алгоритму. Его можно проверить в колонке версии в UI или в поле `encryptionSuite` ответа API. Откат создаёт новую версию с текущим алгоритмом записи.
@@ -97,11 +107,15 @@ SPA открывает OIDC Authorization Code Flow с PKCE и nonce. Укажи
 make test
 make lint-chart
 make package
-docker build -t secret-manager:0.1.1 .
+docker build -t secret-manager:0.1.2 .
 helm upgrade --install manager ./chart -n security --create-namespace -f values.local.yaml
 ```
 
 Подготовьте `values.local.yaml` на основе [значений чарта](chart/values.yaml). Образ должен быть доступен узлам. В отдельном TLS Secret положите `tls.crt` и `tls.key`. При использовании CSI / ESO сертификат должен покрывать DNS готового сервиса, например `manager-sm.security.svc`. Для браузера сертификат и DNS должны соответствовать `oidc.publicOrigin`. На первом запуске настройте доступ к `manager-sm-setup`. В HA-режиме Shamir направляйте очередные части к одной конкретной реплике. Обычный Service направляет запросы только на готовые реплики.
+
+Для внешнего доступа включите `ingress.enabled` или `gateway.enabled`. В первом случае укажите IngressClass, DNS-имя, TLS Secret и параметры HTTPS-подключения контроллера к сервису. Во втором случае укажите существующий Gateway или ListenerSet, DNS-имя из сертификата backend-сервиса и ConfigMap с доверенным CA. Чарт создаёт `HTTPRoute` и `BackendTLSPolicy`, которые шифруют трафик между шлюзом и сервисом. [Kubernetes Ingress](https://kubernetes.io/docs/concepts/services-networking/ingress/) · [Gateway API BackendTLSPolicy](https://gateway-api.sigs.k8s.io/reference/api-types/policy/backendtlspolicy/)
+
+Для SSO Штурвала зарегистрируйте [AuthOidcClient](deploy/shturval-oidc.yaml) у провайдера `shturval`. Дождитесь готовности клиента, возьмите issuer из `status.clientInfo.issuerUrl` и используйте Secret из `status.clientSecretRef`. Передайте чарту `oidc.clientID`, `oidc.clientSecretRef`, `oidc.clientSecretKey: client_secret`, `oidc.shturvalCompat: true` и `oidc.publicOrigin` с адресом публикации. Режим требует confidential-клиента и поддержки PKCE S256 со стороны провайдера. Если провайдер использует собственный CA, положите публичный CA в Secret и укажите `oidc.caSecretRef`. Для первоначального доступа укажите точный `sub` администратора в `oidc.adminSubjects`. [Оператор аутентификации Штурвала](https://docs.shturval.tech/ru2/cluster-admin/services/platform-services/cluster-services/shturval-auth/auth-operator/)
 
 Внешняя БД использует Secret с URI и отдельный Secret с CA. Для автоматического создания БД установите CloudNativePG и включите `cnpg.enabled`. VictoriaMetrics Operator подключается через `metrics.enabled`. Для KMS включите `kms.enabled` и укажите контейнер плагина с сокетом в `/var/run/kms`. ServiceMonitor другого оператора не требуется. [CloudNativePG TLS](https://cloudnative-pg.io/docs/devel/certificates/)
 
