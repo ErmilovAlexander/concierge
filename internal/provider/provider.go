@@ -74,7 +74,7 @@ type object struct {
 }
 
 func (*CSI) Version(context.Context, *csi.VersionRequest) (*csi.VersionResponse, error) {
-	return &csi.VersionResponse{Version: "v1alpha1", RuntimeName: "secret-manager", RuntimeVersion: "0.1.0"}, nil
+	return &csi.VersionResponse{Version: "v1alpha1", RuntimeName: "secret-manager", RuntimeVersion: "0.1.1"}, nil
 }
 
 func (p *CSI) Mount(ctx context.Context, req *csi.MountRequest) (*csi.MountResponse, error) {

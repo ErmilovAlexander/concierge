@@ -17,6 +17,8 @@ encryptionSuite: aes-256-gcm
 tokenReview:
   enabled: true
   audience: secret-manager
+namespaceDiscovery:
+  enabled: true
 database:
   secretName: secret-manager-postgres
   secretKey: uri

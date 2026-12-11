@@ -48,7 +48,7 @@ func TestPostgresAutoUnseal(t *testing.T) {
 
 	wrapper := testWrapper{key: seal.RandomKey()}
 	defer clear(wrapper.key)
-	first := New(pool, seal.AES, wrapper, []string{"test-admin"}, "urn:kms-test", io.Discard, prometheus.NewRegistry())
+	first := New(pool, seal.AES, wrapper, []string{"test-admin"}, "urn:kms-test", io.Discard, prometheus.NewRegistry(), nil)
 	defer first.Close()
 	admin := WithIdentity(ctx, Identity{Principal: "oidc:test-admin"})
 	reply, err := first.Initialize(admin, &api.InitializeRequest{Mode: api.SealMode_SEAL_MODE_KMS_V2})
@@ -65,7 +65,7 @@ func TestPostgresAutoUnseal(t *testing.T) {
 		t.Fatal(err)
 	}
 	first.Close()
-	second := New(pool, seal.AES, wrapper, []string{"test-admin"}, "urn:kms-test", io.Discard, prometheus.NewRegistry())
+	second := New(pool, seal.AES, wrapper, []string{"test-admin"}, "urn:kms-test", io.Discard, prometheus.NewRegistry(), nil)
 	defer second.Close()
 	status, err := second.Status(admin, &emptypb.Empty{})
 	if err != nil || !status.Sealed {

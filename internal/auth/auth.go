@@ -32,10 +32,11 @@ type Auth struct {
 }
 
 type Kubernetes struct {
-	client   *http.Client
-	endpoint string
-	token    string
-	Audience string
+	client            *http.Client
+	endpoint          string
+	namespaceEndpoint string
+	token             string
+	Audience          string
 }
 
 func InCluster(audience string) (*Kubernetes, error) {
@@ -55,8 +56,9 @@ func InCluster(audience string) (*Kubernetes, error) {
 	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{
 		TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
 	}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	return &Kubernetes{client: client, endpoint: "https://" + net.JoinHostPort(host, port) +
-		"/apis/authentication.k8s.io/v1/tokenreviews", token: serviceAccount + "token", Audience: audience}, nil
+	address := "https://" + net.JoinHostPort(host, port)
+	return &Kubernetes{client: client, endpoint: address + "/apis/authentication.k8s.io/v1/tokenreviews",
+		namespaceEndpoint: address + "/api/v1/namespaces", token: serviceAccount + "token", Audience: audience}, nil
 }
 
 type reviewSpec struct {
@@ -161,7 +163,7 @@ func (a *Auth) bearer(ctx context.Context, header string) (manager.Identity, err
 	if a.OIDC != nil && iss == a.OIDC.issuer {
 		return a.OIDC.identity(ctx, token)
 	}
-	if a.Kube != nil && iss != "" {
+	if a.Kube != nil && a.Kube.Audience != "" && iss != "" {
 		return a.Kube.identity(ctx, token)
 	}
 	return manager.Identity{}, denied()

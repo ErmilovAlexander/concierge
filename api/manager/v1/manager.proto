@@ -27,6 +27,9 @@ service Manager {
   rpc ListProjects(google.protobuf.Empty) returns (ListProjectsResponse) {
     option (google.api.http) = {get: "/v1/projects"};
   }
+  rpc ListNamespaces(ListNamespacesRequest) returns (ListNamespacesResponse) {
+    option (google.api.http) = {get: "/v1/namespaces"};
+  }
   rpc ListSecrets(ListSecretsRequest) returns (ListSecretsResponse) {
     option (google.api.http) = {get: "/v1/projects/{project_id}/secrets"};
   }
@@ -77,6 +80,7 @@ message SystemStatus {
   uint32 progress = 5;
   bool kms_configured = 6;
   bool pending = 7;
+  bool namespace_discovery = 8;
 }
 
 message InitializeRequest {
@@ -106,6 +110,11 @@ message Project {
 }
 message CreateProjectRequest { Project project = 1; }
 message ListProjectsResponse { repeated Project projects = 1; }
+message ListNamespacesRequest { string page_token = 1; }
+message ListNamespacesResponse {
+  repeated string namespaces = 1;
+  string next_page_token = 2;
+}
 
 message SecretRef {
   string project_id = 1;

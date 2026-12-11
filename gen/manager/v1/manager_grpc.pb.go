@@ -26,6 +26,7 @@ const (
 	Manager_Unseal_FullMethodName            = "/manager.v1.Manager/Unseal"
 	Manager_CreateProject_FullMethodName     = "/manager.v1.Manager/CreateProject"
 	Manager_ListProjects_FullMethodName      = "/manager.v1.Manager/ListProjects"
+	Manager_ListNamespaces_FullMethodName    = "/manager.v1.Manager/ListNamespaces"
 	Manager_ListSecrets_FullMethodName       = "/manager.v1.Manager/ListSecrets"
 	Manager_ReadSecret_FullMethodName        = "/manager.v1.Manager/ReadSecret"
 	Manager_WriteSecret_FullMethodName       = "/manager.v1.Manager/WriteSecret"
@@ -47,6 +48,7 @@ type ManagerClient interface {
 	Unseal(ctx context.Context, in *UnsealRequest, opts ...grpc.CallOption) (*SystemStatus, error)
 	CreateProject(ctx context.Context, in *CreateProjectRequest, opts ...grpc.CallOption) (*Project, error)
 	ListProjects(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*ListProjectsResponse, error)
+	ListNamespaces(ctx context.Context, in *ListNamespacesRequest, opts ...grpc.CallOption) (*ListNamespacesResponse, error)
 	ListSecrets(ctx context.Context, in *ListSecretsRequest, opts ...grpc.CallOption) (*ListSecretsResponse, error)
 	ReadSecret(ctx context.Context, in *ReadSecretRequest, opts ...grpc.CallOption) (*SecretValue, error)
 	WriteSecret(ctx context.Context, in *WriteSecretRequest, opts ...grpc.CallOption) (*Version, error)
@@ -120,6 +122,16 @@ func (c *managerClient) ListProjects(ctx context.Context, in *emptypb.Empty, opt
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ListProjectsResponse)
 	err := c.cc.Invoke(ctx, Manager_ListProjects_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *managerClient) ListNamespaces(ctx context.Context, in *ListNamespacesRequest, opts ...grpc.CallOption) (*ListNamespacesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListNamespacesResponse)
+	err := c.cc.Invoke(ctx, Manager_ListNamespaces_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -226,6 +238,7 @@ type ManagerServer interface {
 	Unseal(context.Context, *UnsealRequest) (*SystemStatus, error)
 	CreateProject(context.Context, *CreateProjectRequest) (*Project, error)
 	ListProjects(context.Context, *emptypb.Empty) (*ListProjectsResponse, error)
+	ListNamespaces(context.Context, *ListNamespacesRequest) (*ListNamespacesResponse, error)
 	ListSecrets(context.Context, *ListSecretsRequest) (*ListSecretsResponse, error)
 	ReadSecret(context.Context, *ReadSecretRequest) (*SecretValue, error)
 	WriteSecret(context.Context, *WriteSecretRequest) (*Version, error)
@@ -262,6 +275,9 @@ func (UnimplementedManagerServer) CreateProject(context.Context, *CreateProjectR
 }
 func (UnimplementedManagerServer) ListProjects(context.Context, *emptypb.Empty) (*ListProjectsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListProjects not implemented")
+}
+func (UnimplementedManagerServer) ListNamespaces(context.Context, *ListNamespacesRequest) (*ListNamespacesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListNamespaces not implemented")
 }
 func (UnimplementedManagerServer) ListSecrets(context.Context, *ListSecretsRequest) (*ListSecretsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListSecrets not implemented")
@@ -415,6 +431,24 @@ func _Manager_ListProjects_Handler(srv interface{}, ctx context.Context, dec fun
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(ManagerServer).ListProjects(ctx, req.(*emptypb.Empty))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Manager_ListNamespaces_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListNamespacesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ManagerServer).ListNamespaces(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Manager_ListNamespaces_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ManagerServer).ListNamespaces(ctx, req.(*ListNamespacesRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -611,6 +645,10 @@ var Manager_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ListProjects",
 			Handler:    _Manager_ListProjects_Handler,
+		},
+		{
+			MethodName: "ListNamespaces",
+			Handler:    _Manager_ListNamespaces_Handler,
 		},
 		{
 			MethodName: "ListSecrets",

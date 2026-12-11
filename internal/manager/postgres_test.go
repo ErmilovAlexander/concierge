@@ -33,7 +33,7 @@ func TestPostgresLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	newReplica := func(suite seal.Suite) *Manager {
-		instance := New(pool, suite, nil, []string{"test-admin"}, "urn:smoke-test", io.Discard, prometheus.NewRegistry())
+		instance := New(pool, suite, nil, []string{"test-admin"}, "urn:smoke-test", io.Discard, prometheus.NewRegistry(), nil)
 		t.Cleanup(instance.Close)
 		return instance
 	}

@@ -60,6 +60,7 @@ erDiagram
 - **PostgreSQL.** `pgxpool` требует одну конечную точку с `sslmode=verify-full`. `goose` применяет встроенные миграции под PostgreSQL advisory lock. Операция работает в savepoint общей транзакции. Бэкенд фиксирует значение и CloudEvent одним коммитом. При отказе проверки операция откатывается до savepoint и результат записывается в аудит. При сбое вставки аудита значение клиенту не выдаётся и запись секрета не фиксируется. Проверки входного формата и ошибки аутентификации до вызова операции возвращаются на уровне API.
 - **RBAC.** `reader` читает, `writer` также записывает и откатывает, `admin` управляет доступом и читает аудит проекта. Для workload одновременно проверяются роль и точное совпадение namespace. Доступ получают идентификаторы `k8s:namespace:account`, `spiffe://trust-domain/ns/namespace/sa/account` и `oidc:subject`. OIDC-администраторы из `OIDC_ADMIN_SUBJECTS` создают проекты и управляют инициализацией.
 - **Kubernetes и SPIFFE.** TokenReview требует настроенную аудиторию и проверяет, что ответ относится к Kubernetes ServiceAccount. Для SPIRE задайте `SPIFFE_TRUST_DOMAIN` и `SPIFFE_ENDPOINT_SOCKET`. Дополнительный TLS-порт проверяет цепочку X.509-SVID и trust domain через SPIFFE Workload API. Используйте SPIRE registration entries с путём `/ns/<namespace>/sa/<serviceaccount>`. [TokenReview](https://kubernetes.io/docs/reference/access-authn-authz/authentication/) · [Go SPIFFE](https://pkg.go.dev/github.com/spiffe/go-spiffe/v2/spiffetls/tlsconfig)
+- **Выбор namespace.** При `namespaceDiscovery.enabled: true` (по умолчанию в Helm) форма «+ Проект» загружает активные namespace из API кластера, в котором запущен Concierge. Сервер повторно проверяет выбранный namespace при создании проекта. Список доступен администраторам Concierge. ServiceAccount сервера получает только `get` и `list` для namespace.
 - **Аудит и метрики.** У каждого CloudEvent есть ID, время, источник, субъект, действие, результат и, если применимо, проект, имя и версия секрета. В базу и stdout попадает один и тот же JSON. PostgreSQL служит долговременным журналом. Для доставки в SIEM/Kafka подключите сборщик stdout. Событие печатается после коммита, поэтому завершение процесса сразу после коммита может оставить запись только в БД. Миграция создаёт 13 месячных UTC-партиций и default-партицию. Для длительной эксплуатации планируйте создание новых месячных партиций и retention. Метрики и пробы доступны на внутреннем порту 9090.
 
 ## 3. Доставка и ротация
@@ -72,6 +73,22 @@ erDiagram
 
 Перед применением замените UUID проекта, namespace и DNS в примерах. Токен для ESO выпускается командой `kubectl -n app create token <service-account> --audience=secret-manager --duration=1h`; запишите его в Secret с меткой `external-secrets.io/type: webhook` и ключом `token`. Для постоянной работы этот Secret должен обновляться раньше срока действия токена. Храните его отдельно для каждого SecretStore. [ESO Webhook](https://external-secrets.io/latest/provider/webhook/) · [CSI rotation](https://secrets-store-csi-driver.sigs.k8s.io/topics/secret-auto-rotation)
 
+### Тестовые приложения
+
+Создайте тестовый проект в namespace приложения, запишите секрет `database-password` и выдайте каждому используемому ServiceAccount роль `reader` в этом проекте. Замените UUID, namespace `app` и адрес сервера в манифестах. Для REST и ESO создайте Secret `manager-ca` в namespace приложения с публичным сертификатом CA, который подписал TLS-сертификат сервера.
+
+| Пример | Что делает приложение | Доступ |
+| --- | --- | --- |
+| [Прямой REST](deploy/demo-direct.yaml) | Периодически делает HTTPS GET. Читает обновляемый Kubernetes-токен из projected volume и выводит в лог номер полученной версии. | `k8s:app:demo-direct`. Приложение само вызывает Concierge. |
+| [ESO](deploy/eso.yaml) и [Deployment](deploy/demo-eso-app.yaml) | Читает `APP_PASSWORD` из Kubernetes Secret `app-password`. ESO запрашивает значение у Concierge. | `k8s:app:demo-eso` для короткоживущего токена webhook. |
+| [CSI](deploy/csi.yaml) | Проверяет файл `/run/secrets/database-password` и замечает его смену при ротации. | `k8s:app:demo-app`. Запрос выполняет CSI-провайдер от имени монтирующего пода. |
+
+Так же как Concierge, Vault поддерживает прямой API и доставку через CSI. При прямом запросе в Vault приложение сначала обменивает токен ServiceAccount на токен Vault, затем читает секрет с этим токеном. Vault Agent Injector может выполнить вход и записать секрет в файл за приложение. При прямом запросе в Concierge сервер принимает сам короткоживущий токен ServiceAccount и проверяет его через Kubernetes TokenReview. [Vault Kubernetes Auth](https://developer.hashicorp.com/vault/docs/auth/kubernetes) · [Vault Agent Injector](https://developer.hashicorp.com/vault/docs/deploy/kubernetes/injector) · [Vault CSI Provider](https://developer.hashicorp.com/vault/docs/deploy/kubernetes/csi)
+
+### Выбор алгоритма
+
+В Helm задайте `encryptionSuite: kuznyechik-mgm` для «Кузнечика» или `encryptionSuite: aes-256-gcm` для AES. При запуске Go-бинарника используется переменная `ENCRYPTION_SUITE`. После обновления Deployment алгоритм применяется к новым версиям. Предыдущие версии читаются по своему алгоритму. Его можно проверить в колонке версии в UI или в поле `encryptionSuite` ответа API. Откат создаёт новую версию с текущим алгоритмом записи.
+
 ## 4. Интерфейс и установка
 
 SPA открывает OIDC Authorization Code Flow с PKCE и nonce. Укажите callback `<oidc.publicOrigin>/auth/callback` у Keycloak, GitLab OIDC или Microsoft Entra ID. Сессия хранится в HTTPS HttpOnly cookie. Доступны мастер настройки, список проектов и секретов, версии, откат, редактирование RBAC и фильтры CloudEvents.
@@ -80,7 +97,7 @@ SPA открывает OIDC Authorization Code Flow с PKCE и nonce. Укажи
 make test
 make lint-chart
 make package
-docker build -t secret-manager:0.1.0 .
+docker build -t secret-manager:0.1.1 .
 helm upgrade --install manager ./chart -n security --create-namespace -f values.local.yaml
 ```
 
@@ -107,3 +124,5 @@ kubectl --kubeconfig '<путь к kubeconfig>' -n secret-manager-smoke-214 port
 ```
 
 Откройте `https://localhost:8443`. Тестовый логин `demo-admin@example.invalid`. Для проверки TLS нужен сертификат демостенда. Для первого запуска доступны создание и подтверждение долей Шамира.
+
+Отдельный стенд приложений на `demo214` находится в namespace `secret-manager-workloads-214`. В нём есть проекты `demo-direct-a` и `demo-direct-b`, а их поды читают секреты через REST с отдельными ServiceAccount. На этом стенде включён выбор namespace из Kubernetes. Для доступа выполните port-forward на порты `18443:8443` и `15556:15556`, затем откройте `https://localhost:18443`.

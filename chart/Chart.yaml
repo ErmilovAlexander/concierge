@@ -2,8 +2,8 @@ apiVersion: v2
 name: secret-manager
 description: PostgreSQL-backed Kubernetes secret manager with envelope encryption
 type: application
-version: 0.1.0
-appVersion: 0.1.0
+version: 0.1.1
+appVersion: 0.1.1
 kubeVersion: ">=1.29.0-0"
 keywords: [secrets, security, external-secrets, csi, cloudnativepg, victoriametrics]
 annotations:

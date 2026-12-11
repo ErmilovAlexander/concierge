@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -93,10 +94,19 @@ func serve(ctx context.Context) error {
 			return errors.New("OIDC discovery or configuration failed")
 		}
 	}
-	if audience := os.Getenv("KUBERNETES_AUDIENCE"); audience != "" {
+	discovery, err := strconv.ParseBool(setting("KUBERNETES_NAMESPACE_DISCOVERY", "false"))
+	if err != nil {
+		return errors.New("KUBERNETES_NAMESPACE_DISCOVERY must be a boolean")
+	}
+	audience := os.Getenv("KUBERNETES_AUDIENCE")
+	var namespaces manager.NamespaceSource
+	if audience != "" || discovery {
 		identities.Kube, err = auth.InCluster(audience)
 		if err != nil {
 			return err
+		}
+		if discovery {
+			namespaces = identities.Kube
 		}
 	}
 	var kmsClient seal.KMS
@@ -114,7 +124,7 @@ func serve(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	m := manager.New(pool, suite, kmsClient, admins, setting("AUDIT_SOURCE", "urn:secret-manager"), os.Stdout, registry)
+	m := manager.New(pool, suite, kmsClient, admins, setting("AUDIT_SOURCE", "urn:secret-manager"), os.Stdout, registry, namespaces)
 	defer m.Close()
 	registry.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{
 		Name: "secret_manager_unsealed",

@@ -1,0 +1,38 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: concierge-workload-lab
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: concierge-workload-lab-__LAB_NAMESPACE__
+rules:
+  - apiGroups: ["authentication.k8s.io"]
+    resources: ["tokenreviews"]
+    verbs: ["create"]
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: concierge-workload-lab-__LAB_NAMESPACE__
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: concierge-workload-lab-__LAB_NAMESPACE__
+subjects:
+  - kind: ServiceAccount
+    name: concierge-workload-lab
+    namespace: __LAB_NAMESPACE__
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: manager-sm
+spec:
+  selector: {app: secret-manager-demo}
+  ports:
+    - {name: https, port: 443, targetPort: https}

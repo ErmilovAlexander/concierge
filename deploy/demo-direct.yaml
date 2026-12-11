@@ -1,0 +1,122 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: demo-direct
+  namespace: app
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: demo-direct-config
+  namespace: app
+data:
+  MANAGER_URL: "https://manager-sm.security.svc"
+  PROJECT_ID: "00000000-0000-0000-0000-000000000001"
+  SECRET_NAME: database-password
+  app.py: |
+    import base64
+    import json
+    import os
+    import ssl
+    import time
+    from pathlib import Path
+    from urllib.error import URLError
+    from urllib.parse import quote
+    from urllib.request import HTTPSHandler, HTTPRedirectHandler, Request, build_opener
+
+    class NoRedirect(HTTPRedirectHandler):
+        def redirect_request(self, *args, **kwargs):
+            return None
+
+    tls = ssl.create_default_context(cafile="/trust/ca.crt")
+    client = build_opener(HTTPSHandler(context=tls), NoRedirect())
+    token_path = Path("/identity/token")
+    ready = Path("/tmp/secret-ready")
+    base = os.environ["MANAGER_URL"].rstrip("/")
+    project = quote(os.environ["PROJECT_ID"], safe="")
+    secret = quote(os.environ["SECRET_NAME"], safe="")
+    endpoint = f"{base}/v1/projects/{project}/secrets/{secret}/value"
+    previous = None
+
+    while True:
+        try:
+            request = Request(endpoint, headers={"Authorization": "Bearer " + token_path.read_text().strip()})
+            with client.open(request, timeout=5) as response:
+                payload = json.load(response)
+            value = base64.b64decode(payload["value"], validate=True)
+            version = payload["version"]["number"]
+            if not value:
+                raise ValueError("empty fixture")
+            ready.touch()
+            if version != previous:
+                print(f"REST: version {version} received", flush=True)
+                previous = version
+        except (URLError, OSError, ValueError, KeyError) as error:
+            ready.unlink(missing_ok=True)
+            reason = getattr(error, "code", type(error).__name__)
+            print(f"REST: secret unavailable ({reason})", flush=True)
+        time.sleep(10)
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: demo-direct
+  namespace: app
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: demo-direct}
+  template:
+    metadata:
+      labels: {app: demo-direct}
+    spec:
+      serviceAccountName: demo-direct
+      automountServiceAccountToken: false
+      securityContext:
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: app
+          image: python:3.13-alpine
+          command: [python, /config/app.py]
+          env:
+            - name: MANAGER_URL
+              valueFrom:
+                configMapKeyRef: {name: demo-direct-config, key: MANAGER_URL}
+            - name: PROJECT_ID
+              valueFrom:
+                configMapKeyRef: {name: demo-direct-config, key: PROJECT_ID}
+            - name: SECRET_NAME
+              valueFrom:
+                configMapKeyRef: {name: demo-direct-config, key: SECRET_NAME}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            allowPrivilegeEscalation: false
+            capabilities: {drop: ["ALL"]}
+          resources:
+            requests: {cpu: 25m, memory: 32Mi}
+            limits: {memory: 96Mi}
+          readinessProbe:
+            exec: {command: [test, -f, /tmp/secret-ready]}
+            periodSeconds: 3
+          volumeMounts:
+            - {name: config, mountPath: /config, readOnly: true}
+            - {name: identity, mountPath: /identity, readOnly: true}
+            - {name: trust, mountPath: /trust, readOnly: true}
+      volumes:
+        - name: config
+          configMap:
+            name: demo-direct-config
+            items: [{key: app.py, path: app.py}]
+        - name: identity
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: secret-manager
+                  expirationSeconds: 3600
+                  path: token
+        - name: trust
+          secret:
+            secretName: manager-ca
+            items: [{key: ca.crt, path: ca.crt}]

@@ -57,7 +57,8 @@ func (m *Manager) describe(state persisted) *api.SystemStatus {
 	}
 	return &api.SystemStatus{Initialized: state.initialized, Sealed: len(m.key) == 0,
 		Mode: mode, Threshold: uint32(state.threshold), Progress: progress,
-		KmsConfigured: m.kms != nil, Pending: !state.initialized && state.mode == "shamir"}
+		KmsConfigured: m.kms != nil, Pending: !state.initialized && state.mode == "shamir",
+		NamespaceDiscovery: m.namespaces != nil}
 }
 
 func (m *Manager) Status(ctx context.Context, _ *emptypb.Empty) (*api.SystemStatus, error) {
@@ -292,7 +293,8 @@ func (m *Manager) Unseal(ctx context.Context, req *api.UnsealRequest) (*api.Syst
 		m.shares[req.Share[seal.KeySize]] = slices.Clone(req.Share)
 	}
 	return &api.SystemStatus{Initialized: true, Mode: api.SealMode_SEAL_MODE_SHAMIR, Sealed: len(m.key) == 0,
-		Threshold: uint32(state.threshold), Progress: uint32(len(m.shares)), KmsConfigured: m.kms != nil}, nil
+		Threshold: uint32(state.threshold), Progress: uint32(len(m.shares)), KmsConfigured: m.kms != nil,
+		NamespaceDiscovery: m.namespaces != nil}, nil
 }
 
 func (m *Manager) Tick(ctx context.Context) error {

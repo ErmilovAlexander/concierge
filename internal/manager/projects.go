@@ -24,6 +24,15 @@ func (m *Manager) CreateProject(ctx context.Context, req *api.CreateProjectReque
 		if err := m.admin(ctx); err != nil {
 			return err
 		}
+		if m.namespaces != nil {
+			active, err := m.namespaces.ActiveNamespace(ctx, p.Namespace)
+			if err != nil {
+				return status.Error(codes.Unavailable, "Kubernetes namespaces unavailable")
+			}
+			if !active {
+				return status.Error(codes.InvalidArgument, "namespace must exist and be active")
+			}
+		}
 		result, err := tx.Exec(ctx, `INSERT INTO projects(id,name,environment,namespace)
 			VALUES($1,$2,$3,$4) ON CONFLICT(name,environment,namespace) DO NOTHING`, id, p.Name, p.Environment, p.Namespace)
 		if err == nil && result.RowsAffected() == 0 {
@@ -32,6 +41,23 @@ func (m *Manager) CreateProject(ctx context.Context, req *api.CreateProjectReque
 		return err
 	})
 	return &api.Project{Id: id.String(), Name: p.Name, Environment: p.Environment, Namespace: p.Namespace}, err
+}
+
+func (m *Manager) ListNamespaces(ctx context.Context, req *api.ListNamespacesRequest) (*api.ListNamespacesResponse, error) {
+	if err := m.admin(ctx); err != nil {
+		return nil, err
+	}
+	if m.namespaces == nil {
+		return nil, status.Error(codes.FailedPrecondition, "namespace discovery disabled")
+	}
+	if len(req.PageToken) > 4096 {
+		return nil, status.Error(codes.InvalidArgument, "invalid namespace cursor")
+	}
+	names, next, err := m.namespaces.ListNamespaces(ctx, req.PageToken)
+	if err != nil {
+		return nil, status.Error(codes.Unavailable, "Kubernetes namespaces unavailable")
+	}
+	return &api.ListNamespacesResponse{Namespaces: names, NextPageToken: next}, nil
 }
 
 func (m *Manager) ListProjects(ctx context.Context, _ *emptypb.Empty) (*api.ListProjectsResponse, error) {

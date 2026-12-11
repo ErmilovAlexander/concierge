@@ -27,6 +27,11 @@ type Identity struct {
 
 type identityKey struct{}
 
+type NamespaceSource interface {
+	ListNamespaces(context.Context, string) ([]string, string, error)
+	ActiveNamespace(context.Context, string) (bool, error)
+}
+
 func WithIdentity(ctx context.Context, identity Identity) context.Context {
 	return context.WithValue(ctx, identityKey{}, identity)
 }
@@ -38,25 +43,26 @@ func Actor(ctx context.Context) Identity {
 
 type Manager struct {
 	api.UnimplementedManagerServer
-	db      *pgxpool.Pool
-	suite   seal.Suite
-	kms     seal.KMS
-	admins  map[string]bool
-	source  string
-	output  io.Writer
-	logMu   sync.Mutex
-	ops     *prometheus.CounterVec
-	keyMu   sync.RWMutex
-	key     []byte
-	shares  map[byte][]byte
-	partial uuid.UUID
-	expires time.Time
+	db         *pgxpool.Pool
+	namespaces NamespaceSource
+	suite      seal.Suite
+	kms        seal.KMS
+	admins     map[string]bool
+	source     string
+	output     io.Writer
+	logMu      sync.Mutex
+	ops        *prometheus.CounterVec
+	keyMu      sync.RWMutex
+	key        []byte
+	shares     map[byte][]byte
+	partial    uuid.UUID
+	expires    time.Time
 }
 
 func New(db *pgxpool.Pool, suite seal.Suite, kms seal.KMS, adminSubjects []string, auditSource string, output io.Writer,
-	registry prometheus.Registerer) *Manager {
+	registry prometheus.Registerer, namespaces NamespaceSource) *Manager {
 	m := &Manager{db: db, suite: suite, kms: kms, admins: map[string]bool{}, source: auditSource, output: output,
-		shares: map[byte][]byte{}}
+		shares: map[byte][]byte{}, namespaces: namespaces}
 	for _, subject := range adminSubjects {
 		m.admins["oidc:"+subject] = true
 	}

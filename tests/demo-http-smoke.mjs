@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 
-const manager = 'https://localhost:8443';
-const issuer = 'https://localhost:5556';
+const lab = process.argv[3] === '--workload-lab';
+const manager = lab ? 'https://localhost:18443' : 'https://localhost:8443';
+const issuer = lab ? 'https://localhost:15556' : 'https://localhost:5556';
 const password = (await readFile(process.argv[2], 'utf8')).trim();
 const cookies = new Map();
 
@@ -58,9 +59,17 @@ assert.deepEqual(await me.result.json(), { admin: true });
 const status = await request('/v1/system');
 assert.equal(status.result.status, 200);
 const state = await status.result.json();
-assert.equal(state.initialized, false);
-assert.equal(state.sealed, true);
+assert.equal(state.initialized, lab);
+assert.equal(state.sealed, !lab);
 const projects = await request('/v1/projects');
 assert.equal(projects.result.status, 200);
-assert.deepEqual(await projects.result.json(), { projects: [] });
+const catalog = await projects.result.json();
+assert.deepEqual(catalog.projects.map(project => project.name), lab ? ['demo-direct-a', 'demo-direct-b'] : []);
+if (lab) {
+  assert.equal(state.namespaceDiscovery, true);
+  const entries = await request('/v1/namespaces');
+  assert.equal(entries.result.status, 200);
+  assert.ok((await entries.result.json()).namespaces.includes('secret-manager-workloads-214'));
+  console.log('Both workload projects and the Kubernetes namespace picker API are available.');
+}
 console.log('SPA, OIDC Authorization Code + PKCE, administrator session and authenticated REST verified.');

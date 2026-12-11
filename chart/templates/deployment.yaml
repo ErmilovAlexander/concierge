@@ -14,7 +14,7 @@ spec:
       labels: {{ include "secret-manager.selector" . | nindent 8 }}
     spec:
       serviceAccountName: {{ $name }}
-      automountServiceAccountToken: {{ .Values.tokenReview.enabled }}
+      automountServiceAccountToken: {{ or .Values.tokenReview.enabled .Values.namespaceDiscovery.enabled }}
       securityContext:
         seccompProfile: {type: RuntimeDefault}
         fsGroup: 65532
@@ -87,6 +87,8 @@ spec:
             - name: KUBERNETES_AUDIENCE
               value: {{ required "TokenReview audience is required" .Values.tokenReview.audience | quote }}
             {{- end }}
+            - name: KUBERNETES_NAMESPACE_DISCOVERY
+              value: {{ .Values.namespaceDiscovery.enabled | quote }}
             {{- if .Values.kms.enabled }}
             - name: KMS_SOCKET
               value: {{ .Values.kms.socket | quote }}

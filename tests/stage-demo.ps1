@@ -2,7 +2,8 @@ param(
     [Parameter(Mandatory)] [string] $Kubeconfig,
     [Parameter(Mandatory)] [string] $Namespace,
     [Parameter(Mandatory)] [string] $BinaryPath,
-    [Parameter(Mandatory)] [string] $DexHashPath
+    [Parameter(Mandatory)] [string] $DexHashPath,
+    [switch] $WorkloadLab
 )
 $ErrorActionPreference = 'Stop'
 $env:KUBECONFIG = (Resolve-Path -LiteralPath $Kubeconfig).Path
@@ -52,4 +53,14 @@ for ($offset = 0; $offset -lt $archive.Length; $offset += $chunkSize) {
     $projections.Add("              - configMap: {name: $name}")
 }
 $template = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'demo214-deployment.yaml') -Raw
+if ($WorkloadLab) {
+    if ($Namespace -cnotmatch '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$') { throw 'Invalid lab namespace' }
+    $lab = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'workload-lab.yaml') -Raw
+    Apply-Manifest ($lab.Replace('__LAB_NAMESPACE__', $Namespace))
+    $template = $template.Replace('automountServiceAccountToken: false', "serviceAccountName: concierge-workload-lab`n      automountServiceAccountToken: true").
+        Replace('https://localhost:8443', 'https://localhost:18443').
+        Replace(':5556', ':15556').
+        Replace('containerPort: 5556', 'containerPort: 15556').
+        Replace('            - {name: ENCRYPTION_SUITE', "            - {name: KUBERNETES_AUDIENCE, value: secret-manager}`n            - {name: KUBERNETES_NAMESPACE_DISCOVERY, value: 'true'}`n            - {name: ENCRYPTION_SUITE")
+}
 Apply-Manifest ($template.Replace('__PAYLOAD_SOURCES__', ($projections -join "`n")).Replace('__BINARY_SHA__', $sha).Replace('__DEMO_SUBJECT__', $subject))

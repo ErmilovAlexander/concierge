@@ -54,7 +54,7 @@ function App() {
       !session ? <main className="setup"><h1>Управление секретами</h1><p>Войдите через корпоративный OIDC.</p><a className="primary" href="/auth/login">Войти</a></main> :
       !system ? <main className="setup"><Action onClick={() => run(refresh)}>Обновить статус</Action></main> :
       !system.initialized || system.sealed ? <Setup {...{ system, setSystem, session, run, pending, refresh }} /> :
-      <Dashboard {...{ session, run, pending }} />}
+      <Dashboard {...{ session, run, pending }} namespaceDiscovery={system.namespaceDiscovery} />}
   </>;
 }
 
@@ -127,27 +127,48 @@ function Setup({ system, setSystem, session, run, pending, refresh }) {
   </main>;
 }
 
-function Dashboard({ session, run, pending }) {
+function Dashboard({ session, run, pending, namespaceDiscovery }) {
   const [projects, setProjects] = useState([]);
   const [selected, setSelected] = useState('');
   const [tab, setTab] = useState('secrets');
   const [create, setCreate] = useState(false);
+  const [namespaces, setNamespaces] = useState(null);
   async function loadProjects() {
     const result = await call('/v1/projects');
     setProjects(result.projects);
     return result.projects;
   }
   useEffect(() => { run(async () => { const rows = await loadProjects(); if (rows.length) setSelected(rows[0].id); }); }, []);
+  function toggleCreate() {
+    setCreate(!create);
+    if (create || !namespaceDiscovery) return;
+    setNamespaces(null);
+    run(async () => {
+      const active = [];
+      let cursor = '';
+      do {
+        const page = await call('/v1/namespaces?pageToken=' + encodeURIComponent(cursor));
+        active.push(...page.namespaces);
+        cursor = page.nextPageToken;
+      } while (cursor);
+      setNamespaces(active.sort());
+    });
+  }
   const project = projects.find(item => item.id === selected);
   return <div className="layout">
-    <aside><div className="aside-head"><h2>Проекты</h2>{session.admin && <Action onClick={() => setCreate(!create)}>{create ? 'Закрыть' : '+ Проект'}</Action>}</div>
+    <aside><div className="aside-head"><h2>Проекты</h2>{session.admin && <Action onClick={toggleCreate}>{create ? 'Закрыть' : '+ Проект'}</Action>}</div>
       {create && <form onSubmit={event => {
         event.preventDefault();
         const data = Object.fromEntries(new FormData(event.currentTarget));
         run(async () => { const next = await call('/v1/projects', 'POST', data); await loadProjects(); setSelected(next.id); setCreate(false); });
       }}>
         <label>Имя<input name="name" required /></label><label>Окружение<input name="environment" required /></label>
-        <label>Namespace<input name="namespace" required /></label><Action kind="primary" type="submit" disabled={pending}>Создать</Action>
+        <label>Namespace{namespaceDiscovery ?
+          <select name="namespace" required defaultValue="" disabled={!namespaces?.length}>
+            <option value="">{namespaces === null ? 'Загрузка из Kubernetes…' : namespaces.length ? 'Выберите namespace' : 'Нет активных namespace'}</option>
+            {namespaces?.map(name => <option key={name}>{name}</option>)}
+          </select> : <input name="namespace" required />}</label>
+        <Action kind="primary" type="submit" disabled={pending || (namespaceDiscovery && !namespaces?.length)}>Создать</Action>
       </form>}
       <nav aria-label="Проекты">{projects.map(item => <button key={item.id} className={'project ' + (item.id === selected ? 'current' : '')}
         onClick={() => { setSelected(item.id); setTab('secrets'); }}>

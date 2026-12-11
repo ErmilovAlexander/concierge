@@ -34,7 +34,24 @@ spec:
       containers:
         - name: demo-app
           image: busybox:1.37.0
-          command: [sh, -ec, "while true; do test -r /run/secrets/database-password; sleep 10; done"]
+          command: [sh, -ec]
+          args:
+            - |
+              previous=
+              while true; do
+                stamp=$(stat -Lc '%i:%Y' /run/secrets/database-password)
+                if [ "$stamp" != "$previous" ]; then
+                  test -s /run/secrets/database-password
+                  echo "CSI: mounted secret available or updated"
+                  previous="$stamp"
+                fi
+                sleep 5
+              done
+          readinessProbe:
+            exec: {command: [test, -s, /run/secrets/database-password]}
+          resources:
+            requests: {cpu: 10m, memory: 8Mi}
+            limits: {memory: 32Mi}
           volumeMounts:
             - {name: passwords, mountPath: /run/secrets, readOnly: true}
       volumes:

@@ -1,0 +1,41 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: demo-eso
+  namespace: app
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: demo-eso
+  namespace: app
+  annotations:
+    secret.reloader.stakater.com/reload: app-password
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: demo-eso}
+  template:
+    metadata:
+      labels: {app: demo-eso}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: app
+          image: busybox:1.37.0
+          command: [sh, -ec]
+          args:
+            - |
+              test -n "$APP_PASSWORD"
+              echo "ESO: secret received through environment"
+              exec sleep 86400
+          env:
+            - name: APP_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: app-password, key: password}
+          readinessProbe:
+            exec: {command: [sh, -ec, 'test -n "$APP_PASSWORD"']}
+          resources:
+            requests: {cpu: 10m, memory: 8Mi}
+            limits: {memory: 32Mi}
