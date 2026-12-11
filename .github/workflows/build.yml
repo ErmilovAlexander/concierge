@@ -43,14 +43,33 @@ jobs:
           docker buildx build --platform linux/amd64,linux/arm64 \
             --tag "secret-manager:$version" \
             --output type=oci,dest=dist/secret-manager.oci.tar .
-      - name: Generate and sign artifact inventory
+      - name: Generate per-platform SBOMs
         working-directory: dist
         shell: bash
         run: |
+          layout=$(mktemp -d)
+          trap 'rm -rf -- "$layout"' EXIT
+          tar -xf secret-manager.oci.tar -C "$layout"
+          cp "$layout/index.json" "$layout/source-index.json"
+          nested=$(jq -r '.manifests[] | select(.mediaType == "application/vnd.oci.image.index.v1+json") | .digest' "$layout/source-index.json")
+          if [[ -n "$nested" ]]; then
+            [[ "$nested" =~ ^sha256:[a-f0-9]{64}$ ]]
+            cp "$layout/blobs/sha256/${nested#sha256:}" "$layout/source-index.json"
+          fi
           for architecture in amd64 arm64; do
-            syft scan oci-archive:secret-manager.oci.tar --platform "linux/$architecture" \
-              -o "cyclonedx-json=secret-manager-$architecture.cdx.json"
+            jq -e --arg arch "$architecture" '
+              .manifests |= map(select(
+                .mediaType == "application/vnd.oci.image.manifest.v1+json" and
+                .platform.os == "linux" and .platform.architecture == $arch
+              )) |
+              if (.manifests | length) == 1 then . else error("expected one Linux image for " + $arch) end
+            ' "$layout/source-index.json" > "$layout/index.json"
+            syft scan "oci-dir:$layout" -o "cyclonedx-json=secret-manager-$architecture.cdx.json"
           done
+      - name: Sign and verify artifact inventory
+        working-directory: dist
+        shell: bash
+        run: |
           sha256sum -- secret-manager.oci.tar secret-manager-*.tgz secret-manager-*.cdx.json > SHA256SUMS
           cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS
           cosign verify-blob --bundle SHA256SUMS.sigstore.json \
