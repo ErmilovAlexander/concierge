@@ -1,0 +1,11 @@
+.git
+.github
+web/node_modules
+web/dist
+bin
+dist
+chart
+tests
+deploy
+.env
+*.pem

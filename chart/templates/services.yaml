@@ -1,0 +1,68 @@
+{{- $name := include "secret-manager.fullname" . -}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels: {{ include "secret-manager.selector" . | nindent 4 }}
+spec:
+  selector: {{ include "secret-manager.selector" . | nindent 4 }}
+  ports:
+    - {name: https, port: 443, targetPort: https, appProtocol: kubernetes.io/h2}
+    {{- if .Values.spiffe.enabled }}
+    - {name: spiffe, port: 8444, targetPort: spiffe, appProtocol: kubernetes.io/h2}
+    {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-setup
+spec:
+  publishNotReadyAddresses: true
+  sessionAffinity: ClientIP
+  selector: {{ include "secret-manager.selector" . | nindent 4 }}
+  ports:
+    - {name: https, port: 443, targetPort: https}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-metrics
+  labels:
+    {{- include "secret-manager.labels" . | nindent 4 }}
+    app.kubernetes.io/component: metrics
+spec:
+  publishNotReadyAddresses: true
+  selector: {{ include "secret-manager.selector" . | nindent 4 }}
+  ports:
+    - {name: metrics, port: 9090, targetPort: metrics}
+{{- if .Values.metrics.enabled }}
+---
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMServiceScrape
+metadata:
+  name: {{ $name }}
+  {{- with .Values.metrics.labels }}
+  labels: {{ toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "secret-manager.labels" . | nindent 6 }}
+      app.kubernetes.io/component: metrics
+  endpoints:
+    - port: metrics
+      path: /metrics
+      interval: {{ .Values.metrics.interval | quote }}
+{{- end }}
+{{- if gt (int .Values.replicaCount) 1 }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $name }}
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      {{- include "secret-manager.selector" . | nindent 6 }}
+{{- end }}

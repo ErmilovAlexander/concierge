@@ -1,0 +1,155 @@
+{{- $name := include "secret-manager.fullname" . -}}
+{{- $db := include "secret-manager.cnpg" . -}}
+{{- if not (has .Values.encryptionSuite (list "aes-256-gcm" "kuznyechik-mgm")) -}}{{ fail "invalid encryptionSuite" }}{{- end -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels: {{ include "secret-manager.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels: {{ include "secret-manager.selector" . | nindent 8 }}
+    spec:
+      serviceAccountName: {{ $name }}
+      automountServiceAccountToken: {{ .Values.tokenReview.enabled }}
+      securityContext:
+        seccompProfile: {type: RuntimeDefault}
+        fsGroup: 65532
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: {{ include "secret-manager.selector" . | nindent 14 }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{ toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: manager
+          image: {{ include "secret-manager.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: [serve]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 65532
+            capabilities: {drop: ["ALL"]}
+          resources: {{ toYaml .Values.resources | nindent 12 }}
+          env:
+            - name: TLS_CERT
+              value: /etc/manager/tls/tls.crt
+            - name: TLS_KEY
+              value: /etc/manager/tls/tls.key
+            - name: PGSSLROOTCERT
+              value: /etc/manager/postgres/ca.crt
+            - name: ENCRYPTION_SUITE
+              value: {{ .Values.encryptionSuite | quote }}
+            - name: AUDIT_SOURCE
+              value: {{ printf "urn:secret-manager:%s:%s" .Release.Namespace .Release.Name | quote }}
+            {{- if .Values.cnpg.enabled }}
+            - name: PGUSER
+              valueFrom:
+                secretKeyRef: {name: {{ $db }}-app, key: username}
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef: {name: {{ $db }}-app, key: password}
+            - name: DATABASE_URL
+              value: {{ printf "postgres://%s-rw.%s.svc/manager?sslmode=verify-full" $db .Release.Namespace | quote }}
+            {{- else }}
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "database.secretName is required" .Values.database.secretName }}
+                  key: {{ .Values.database.secretKey }}
+            {{- end }}
+            {{- if .Values.oidc.issuer }}
+            - name: OIDC_ISSUER
+              value: {{ .Values.oidc.issuer | quote }}
+            - name: PUBLIC_ORIGIN
+              value: {{ required "oidc.publicOrigin is required when OIDC is enabled" .Values.oidc.publicOrigin | quote }}
+            - name: OIDC_CLIENT_ID
+              value: {{ required "oidc.clientID is required when OIDC is enabled" .Values.oidc.clientID | quote }}
+            - name: OIDC_ADMIN_SUBJECTS
+              value: {{ required "at least one OIDC administrator subject is required" (join "," .Values.oidc.adminSubjects) | quote }}
+            {{- if .Values.oidc.clientSecretRef }}
+            - name: OIDC_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.oidc.clientSecretRef }}
+                  key: {{ .Values.oidc.clientSecretKey }}
+            {{- end }}
+            {{- end }}
+            {{- if .Values.tokenReview.enabled }}
+            - name: KUBERNETES_AUDIENCE
+              value: {{ required "TokenReview audience is required" .Values.tokenReview.audience | quote }}
+            {{- end }}
+            {{- if .Values.kms.enabled }}
+            - name: KMS_SOCKET
+              value: {{ .Values.kms.socket | quote }}
+            {{- end }}
+            {{- if .Values.spiffe.enabled }}
+            - name: SPIFFE_TRUST_DOMAIN
+              value: {{ required "spiffe.trustDomain is required" .Values.spiffe.trustDomain | quote }}
+            - name: SPIFFE_ENDPOINT_SOCKET
+              value: {{ printf "unix://%s" .Values.spiffe.socket | quote }}
+            {{- end }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          ports:
+            - {name: https, containerPort: 8443}
+            - {name: metrics, containerPort: 9090}
+            {{- if .Values.spiffe.enabled }}
+            - {name: spiffe, containerPort: 8444}
+            {{- end }}
+          startupProbe:
+            httpGet: {path: /livez, port: metrics}
+            periodSeconds: 2
+            failureThreshold: 55
+          readinessProbe:
+            httpGet: {path: /readyz, port: metrics}
+            periodSeconds: 3
+          livenessProbe:
+            httpGet: {path: /livez, port: metrics}
+            periodSeconds: 10
+          volumeMounts:
+            - {name: tls, mountPath: /etc/manager/tls, readOnly: true}
+            - {name: pgca, mountPath: /etc/manager/postgres, readOnly: true}
+            {{- if .Values.kms.enabled }}
+            - {name: kms, mountPath: /var/run/kms, readOnly: true}
+            {{- end }}
+            {{- if .Values.spiffe.enabled }}
+            - {name: spire, mountPath: {{ .Values.spiffe.hostSocketDir | quote }}, readOnly: true}
+            {{- end }}
+        {{- if .Values.kms.enabled }}
+        {{- $plugin := deepCopy (required "kms.sidecar must configure a KMS v2 provider" .Values.kms.sidecar) }}
+        {{- $_ := set $plugin "name" "kms-plugin" }}
+        {{- $_ := set $plugin "volumeMounts" (append (default (list) (get $plugin "volumeMounts")) (dict "name" "kms" "mountPath" "/var/run/kms")) }}
+        {{- list $plugin | toYaml | nindent 8 }}
+        {{- end }}
+      volumes:
+        - name: tls
+          secret:
+            secretName: {{ required "tlsSecret is required" .Values.tlsSecret }}
+            defaultMode: 0440
+        - name: pgca
+          secret:
+            {{- if .Values.cnpg.enabled }}
+            secretName: {{ $db }}-ca
+            items: [{key: ca.crt, path: ca.crt}]
+            {{- else }}
+            secretName: {{ required "database.caSecret is required" .Values.database.caSecret }}
+            items: [{key: {{ .Values.database.caKey }}, path: ca.crt}]
+            {{- end }}
+        {{- if .Values.kms.enabled }}
+        - name: kms
+          emptyDir: {medium: Memory}
+        {{- end }}
+        {{- if .Values.spiffe.enabled }}
+        - name: spire
+          hostPath: {path: {{ .Values.spiffe.hostSocketDir | quote }}, type: Directory}
+        {{- end }}

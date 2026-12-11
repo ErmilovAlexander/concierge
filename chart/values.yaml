@@ -1,0 +1,57 @@
+replicaCount: 1
+image:
+  repository: secret-manager
+  tag: ""
+  digest: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+tlsSecret: secret-manager-tls
+oidc:
+  issuer: ""
+  publicOrigin: ""
+  clientID: ""
+  clientSecretRef: ""
+  clientSecretKey: client-secret
+  adminSubjects: []
+encryptionSuite: aes-256-gcm
+tokenReview:
+  enabled: true
+  audience: secret-manager
+database:
+  secretName: secret-manager-postgres
+  secretKey: uri
+  caSecret: secret-manager-postgres-ca
+  caKey: ca.crt
+cnpg:
+  enabled: false
+  instances: 2
+  storageSize: 10Gi
+  storageClass: ""
+  imageName: ""
+metrics:
+  enabled: false
+  labels: {}
+  interval: 30s
+kms:
+  enabled: false
+  # The plugin container must serve Kubernetes KMS v2 at this path.
+  socket: /var/run/kms/kms.sock
+  sidecar: {}
+spiffe:
+  enabled: false
+  trustDomain: ""
+  hostSocketDir: /run/spire/sockets
+  socket: /run/spire/sockets/agent.sock
+csi:
+  enabled: false
+  hostSocketDir: /var/run/secrets-store-csi-providers
+  backendCASecret: ""
+  backendCAKey: ca.crt
+  backendServerName: ""
+  resources:
+    requests: {cpu: 20m, memory: 24Mi}
+    limits: {memory: 96Mi}
+resources:
+  requests: {cpu: 100m, memory: 96Mi}
+  limits: {memory: 384Mi}
+extraEnv: []

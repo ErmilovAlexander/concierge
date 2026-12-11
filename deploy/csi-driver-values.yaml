@@ -1,0 +1,7 @@
+enableSecretRotation: true
+rotationPollInterval: 1m
+syncSecret:
+  enabled: false
+tokenRequests:
+  - audience: secret-manager
+    expirationSeconds: 3600

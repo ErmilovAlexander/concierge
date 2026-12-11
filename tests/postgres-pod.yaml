@@ -1,0 +1,31 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: postgres-smoke
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  containers:
+    - name: postgres
+      image: postgres:17-alpine
+      resources:
+        requests: {cpu: 100m, memory: 96Mi}
+        limits: {memory: 384Mi}
+      env:
+        - {name: POSTGRES_HOST_AUTH_METHOD, value: trust}
+        - {name: POSTGRES_DB, value: manager_smoke}
+      command: [sh, -ec]
+      args:
+        - |
+          install -d -m 700 -o postgres -g postgres /tmp/pg-tls
+          install -m 600 -o postgres -g postgres /tls/tls.key /tmp/pg-tls/tls.key
+          install -m 644 -o postgres -g postgres /tls/tls.crt /tmp/pg-tls/tls.crt
+          exec docker-entrypoint.sh postgres -c listen_addresses=127.0.0.1 -c ssl=on -c ssl_cert_file=/tmp/pg-tls/tls.crt -c ssl_key_file=/tmp/pg-tls/tls.key
+      readinessProbe:
+        exec: {command: [pg_isready, "-h", "127.0.0.1", "-U", postgres, "-d", manager_smoke]}
+        periodSeconds: 2
+      volumeMounts:
+        - {name: tls, mountPath: /tls, readOnly: true}
+  volumes:
+    - name: tls
+      secret: {secretName: postgres-smoke-tls}

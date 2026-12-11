@@ -1,0 +1,191 @@
+syntax = "proto3";
+
+package manager.v1;
+
+import "google/api/annotations.proto";
+import "google/protobuf/empty.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "example.com/secret-manager/gen/manager/v1;managerv1";
+
+service Manager {
+  rpc Status(google.protobuf.Empty) returns (SystemStatus) {
+    option (google.api.http) = {get: "/v1/system"};
+  }
+  rpc Initialize(InitializeRequest) returns (InitializeResponse) {
+    option (google.api.http) = {post: "/v1/system/initialize" body: "*"};
+  }
+  rpc ConfirmInitialize(ConfirmInitializeRequest) returns (SystemStatus) {
+    option (google.api.http) = {post: "/v1/system/confirm" body: "*"};
+  }
+  rpc Unseal(UnsealRequest) returns (SystemStatus) {
+    option (google.api.http) = {post: "/v1/system/unseal" body: "*"};
+  }
+  rpc CreateProject(CreateProjectRequest) returns (Project) {
+    option (google.api.http) = {post: "/v1/projects" body: "project"};
+  }
+  rpc ListProjects(google.protobuf.Empty) returns (ListProjectsResponse) {
+    option (google.api.http) = {get: "/v1/projects"};
+  }
+  rpc ListSecrets(ListSecretsRequest) returns (ListSecretsResponse) {
+    option (google.api.http) = {get: "/v1/projects/{project_id}/secrets"};
+  }
+  rpc ReadSecret(ReadSecretRequest) returns (SecretValue) {
+    option (google.api.http) = {get: "/v1/projects/{project_id}/secrets/{name}/value"};
+  }
+  rpc WriteSecret(WriteSecretRequest) returns (Version) {
+    option (google.api.http) = {put: "/v1/projects/{project_id}/secrets/{name}/value" body: "*"};
+  }
+  rpc ListVersions(SecretRef) returns (ListVersionsResponse) {
+    option (google.api.http) = {get: "/v1/projects/{project_id}/secrets/{name}/versions"};
+  }
+  rpc Rollback(RollbackRequest) returns (Version) {
+    option (google.api.http) = {post: "/v1/projects/{project_id}/secrets/{name}/rollback" body: "*"};
+  }
+  rpc ListGrants(ListGrantsRequest) returns (ListGrantsResponse) {
+    option (google.api.http) = {get: "/v1/projects/{project_id}/grants"};
+  }
+  rpc SetGrant(SetGrantRequest) returns (google.protobuf.Empty) {
+    option (google.api.http) = {put: "/v1/projects/{project_id}/grants" body: "*"};
+  }
+  rpc DeleteGrant(DeleteGrantRequest) returns (google.protobuf.Empty) {
+    option (google.api.http) = {delete: "/v1/projects/{project_id}/grants" };
+  }
+  rpc SearchAudit(SearchAuditRequest) returns (SearchAuditResponse) {
+    option (google.api.http) = {get: "/v1/projects/{project_id}/audit"};
+  }
+}
+
+enum SealMode {
+  SEAL_MODE_UNSPECIFIED = 0;
+  SEAL_MODE_SHAMIR = 1;
+  SEAL_MODE_KMS_V2 = 2;
+}
+
+enum Role {
+  ROLE_UNSPECIFIED = 0;
+  ROLE_READER = 1;
+  ROLE_WRITER = 2;
+  ROLE_ADMIN = 3;
+}
+
+message SystemStatus {
+  bool initialized = 1;
+  bool sealed = 2;
+  SealMode mode = 3;
+  uint32 threshold = 4;
+  uint32 progress = 5;
+  bool kms_configured = 6;
+  bool pending = 7;
+}
+
+message InitializeRequest {
+  SealMode mode = 1;
+  uint32 shares = 2;
+  uint32 threshold = 3;
+}
+
+message InitializeResponse {
+  SystemStatus system = 1;
+  repeated bytes shares = 2;
+  string setup_id = 3;
+}
+
+message ConfirmInitializeRequest {
+  string setup_id = 1;
+  repeated bytes shares = 2;
+}
+
+message UnsealRequest { bytes share = 1; }
+
+message Project {
+  string id = 1;
+  string name = 2;
+  string environment = 3;
+  string namespace = 4;
+}
+message CreateProjectRequest { Project project = 1; }
+message ListProjectsResponse { repeated Project projects = 1; }
+
+message SecretRef {
+  string project_id = 1;
+  string name = 2;
+  uint64 before_version = 3; // Exclusive cursor, zero starts from the current version.
+  uint32 limit = 4;
+}
+message ListSecretsRequest {
+  string project_id = 1;
+  string after_name = 2;
+  uint32 limit = 3;
+}
+message ListSecretsResponse {
+  repeated Secret secrets = 1;
+  string next_after_name = 2;
+}
+message Secret {
+  string name = 1;
+  uint64 current_version = 2;
+  google.protobuf.Timestamp updated_at = 3;
+}
+message Version {
+  uint64 number = 1;
+  google.protobuf.Timestamp created_at = 2;
+  uint64 rolled_back_from = 3;
+  string encryption_suite = 4;
+}
+message ReadSecretRequest {
+  string project_id = 1;
+  string name = 2;
+  uint64 version = 3; // Zero selects the current version.
+}
+message SecretValue {
+  bytes value = 1; // ProtoJSON encodes bytes as base64.
+  Version version = 2;
+}
+message WriteSecretRequest {
+  string project_id = 1;
+  string name = 2;
+  bytes value = 3;
+  optional uint64 expected_version = 4; // Zero means create only.
+}
+message RollbackRequest {
+  string project_id = 1;
+  string name = 2;
+  uint64 version = 3;
+  optional uint64 expected_version = 4;
+}
+message ListVersionsResponse {
+  repeated Version versions = 1;
+  uint64 next_before_version = 2;
+}
+
+message Grant {
+  string principal = 1; // oidc:<subject>, k8s:<namespace>:<account>, or spiffe://...
+  Role role = 2;
+}
+message ListGrantsRequest { string project_id = 1; }
+message ListGrantsResponse { repeated Grant grants = 1; }
+message SetGrantRequest {
+  string project_id = 1;
+  Grant grant = 2;
+}
+message DeleteGrantRequest {
+  string project_id = 1;
+  string principal = 2;
+}
+
+message SearchAuditRequest {
+  string project_id = 1;
+  string principal = 2;
+  string action = 3;
+  string name = 4;
+  string outcome = 5;
+  google.protobuf.Timestamp since = 6;
+  uint32 limit = 7;
+  string page_token = 8;
+}
+message AuditEvent { string cloudevent_json = 1; }
+message SearchAuditResponse {
+  repeated AuditEvent events = 1;
+  string next_page_token = 2;
+}

@@ -1,0 +1,35 @@
+name: Release
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: write
+  id-token: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: azure/setup-helm@v4.3.0
+        with:
+          version: v3.20.2
+      - uses: sigstore/cosign-installer@v4.0.0
+        with:
+          cosign-release: v3.0.5
+      - uses: anchore/sbom-action/download-syft@v0.22.1
+        with:
+          syft-version: v1.42.2
+      - run: make package
+      - name: Log in to GHCR
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Build, inventory, and sign immutable artifacts
+        run: bash scripts/release.sh "ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: release-metadata
+          path: |
+            dist/release-digests.txt
+            dist/*.cdx.json

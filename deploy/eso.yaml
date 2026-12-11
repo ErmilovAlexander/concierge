@@ -1,0 +1,39 @@
+apiVersion: external-secrets.io/v1
+kind: SecretStore
+metadata:
+  name: secret-manager
+  namespace: app
+spec:
+  provider:
+    webhook:
+      url: "https://manager-sm.security.svc/eso/v1/projects/00000000-0000-0000-0000-000000000001/secrets/{{ .remoteRef.key }}{{ if .remoteRef.version }}?version={{ .remoteRef.version }}{{ end }}"
+      caProvider:
+        type: Secret
+        name: manager-ca
+        key: ca.crt
+      headers:
+        Authorization: "Bearer {{ .identity.token }}"
+      secrets:
+        - name: identity
+          secretRef:
+            name: eso-manager-token
+      result:
+        jsonPath: "$.value"
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: app-from-manager
+  namespace: app
+spec:
+  refreshPolicy: Periodic
+  refreshInterval: 1m
+  secretStoreRef: {name: secret-manager, kind: SecretStore}
+  target:
+    name: app-password
+    creationPolicy: Owner
+  data:
+    - secretKey: password
+      remoteRef:
+        key: database-password
+        decodingStrategy: Base64

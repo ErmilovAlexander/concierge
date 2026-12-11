@@ -1,0 +1,58 @@
+{{- if .Values.csi.enabled -}}
+{{- if not .Values.tokenReview.enabled -}}{{ fail "CSI requires TokenReview" }}{{- end -}}
+{{- $name := include "secret-manager.fullname" . -}}
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ $name }}-csi
+spec:
+  selector:
+    matchLabels:
+      {{- include "secret-manager.labels" . | nindent 6 }}
+      app.kubernetes.io/component: provider
+  template:
+    metadata:
+      labels:
+        {{- include "secret-manager.labels" . | nindent 8 }}
+        app.kubernetes.io/component: provider
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector: {kubernetes.io/os: linux}
+      tolerations:
+        - operator: Exists
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{ toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: provider
+          image: {{ include "secret-manager.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: [csi]
+          resources: {{ toYaml .Values.csi.resources | nindent 12 }}
+          securityContext:
+            runAsUser: 0
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities: {drop: ["ALL"]}
+          env:
+            - name: MANAGER_GRPC_TARGET
+              value: {{ printf "dns:///%s.%s.svc:443" $name .Release.Namespace | quote }}
+            - name: MANAGER_TLS_SERVER_NAME
+              value: {{ default (printf "%s.%s.svc" $name .Release.Namespace) .Values.csi.backendServerName | quote }}
+            - name: MANAGER_CA
+              value: /etc/manager/backend-ca/ca.crt
+            - name: KUBERNETES_AUDIENCE
+              value: {{ .Values.tokenReview.audience | quote }}
+          volumeMounts:
+            - {name: provider, mountPath: /provider}
+            - {name: backend-ca, mountPath: /etc/manager/backend-ca, readOnly: true}
+      volumes:
+        - name: provider
+          hostPath: {path: {{ .Values.csi.hostSocketDir | quote }}, type: DirectoryOrCreate}
+        - name: backend-ca
+          secret:
+            secretName: {{ required "csi.backendCASecret is required" .Values.csi.backendCASecret }}
+            items: [{key: {{ .Values.csi.backendCAKey }}, path: ca.crt}]
+{{- end }}

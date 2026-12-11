@@ -1,0 +1,142 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: secret-manager-demo
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: secret-manager-demo}
+  template:
+    metadata:
+      labels: {app: secret-manager-demo}
+    spec:
+      automountServiceAccountToken: false
+      initContainers:
+        - name: unpack
+          image: postgres:17-alpine
+          command: [sh, -ec]
+          args:
+            - |
+              cat /payload/part-* | gzip -dc >/program/secret-manager
+              echo "__BINARY_SHA__  /program/secret-manager" | sha256sum -c -
+              chmod 755 /program/secret-manager
+          resources:
+            requests: {cpu: 100m, memory: 32Mi}
+            limits: {memory: 128Mi}
+          volumeMounts:
+            - {name: payload, mountPath: /payload, readOnly: true}
+            - {name: program, mountPath: /program}
+      containers:
+        - name: manager
+          image: postgres:17-alpine
+          command: [/program/secret-manager, serve]
+          ports:
+            - {name: https, containerPort: 8443}
+            - {name: metrics, containerPort: 9090}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          resources:
+            requests: {cpu: 100m, memory: 96Mi}
+            limits: {memory: 384Mi}
+          env:
+            - {name: DATABASE_URL, value: "postgres://postgres@localhost:5432/manager?sslmode=verify-full&sslrootcert=/tls/tls.crt"}
+            - {name: TLS_CERT, value: /tls/tls.crt}
+            - {name: TLS_KEY, value: /tls/tls.key}
+            - {name: SSL_CERT_FILE, value: /tls/tls.crt}
+            - {name: OIDC_ISSUER, value: "https://localhost:5556/dex"}
+            - {name: PUBLIC_ORIGIN, value: "https://localhost:8443"}
+            - {name: OIDC_CLIENT_ID, value: secret-manager-demo}
+            - {name: OIDC_ADMIN_SUBJECTS, value: "__DEMO_SUBJECT__"}
+            - {name: ENCRYPTION_SUITE, value: kuznyechik-mgm}
+          startupProbe:
+            httpGet: {path: /livez, port: metrics}
+            periodSeconds: 2
+            failureThreshold: 55
+          readinessProbe:
+            httpGet: {path: /livez, port: metrics}
+            periodSeconds: 2
+          volumeMounts:
+            - {name: tls, mountPath: /tls, readOnly: true}
+            - {name: program, mountPath: /program, readOnly: true}
+        - name: postgres
+          image: postgres:17-alpine
+          env:
+            - {name: POSTGRES_HOST_AUTH_METHOD, value: trust}
+            - {name: POSTGRES_DB, value: manager}
+          command: [sh, -ec]
+          args:
+            - |
+              install -d -m 700 -o postgres -g postgres /tmp/pg-tls
+              install -m 600 -o postgres -g postgres /tls/tls.key /tmp/pg-tls/tls.key
+              install -m 644 -o postgres -g postgres /tls/tls.crt /tmp/pg-tls/tls.crt
+              exec docker-entrypoint.sh postgres -c listen_addresses=127.0.0.1 -c ssl=on -c ssl_cert_file=/tmp/pg-tls/tls.crt -c ssl_key_file=/tmp/pg-tls/tls.key
+          resources:
+            requests: {cpu: 100m, memory: 96Mi}
+            limits: {memory: 384Mi}
+          volumeMounts:
+            - {name: tls, mountPath: /tls, readOnly: true}
+            - {name: pgdata, mountPath: /var/lib/postgresql/data}
+        - name: dex
+          image: ghcr.io/dexidp/dex:v2.44.0
+          args: [dex, serve, /dex-config/config.yaml]
+          ports:
+            - {name: oidc, containerPort: 5556}
+          env:
+            - name: DEX_DEMO_PASSWORD_HASH
+              valueFrom:
+                secretKeyRef: {name: manager-demo-dex-auth, key: password-hash}
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {memory: 192Mi}
+          volumeMounts:
+            - {name: tls, mountPath: /tls, readOnly: true}
+            - {name: dex-config, mountPath: /dex-config, readOnly: true}
+      volumes:
+        - name: tls
+          secret: {secretName: postgres-smoke-tls}
+        - name: dex-config
+          configMap: {name: manager-demo-dex-config}
+        - name: pgdata
+          emptyDir: {}
+        - name: program
+          emptyDir: {}
+        - name: payload
+          projected:
+            sources:
+__PAYLOAD_SOURCES__
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: manager-demo-dex-config
+data:
+  config.yaml: |
+    issuer: https://localhost:5556/dex
+    storage:
+      type: memory
+    web:
+      https: 0.0.0.0:5556
+      tlsCert: /tls/tls.crt
+      tlsKey: /tls/tls.key
+      tlsMinVersion: "1.2"
+    oauth2:
+      skipApprovalScreen: true
+      grantTypes: [authorization_code, password]
+      passwordConnector: local
+    staticClients:
+      - id: secret-manager-demo
+        public: true
+        name: Secret Manager Demo
+        redirectURIs:
+          - https://localhost:8443/auth/callback
+    enablePasswordDB: true
+    staticPasswords:
+      - email: demo-admin@example.invalid
+        username: demo-admin
+        userID: "demo-admin-214"
+        hashFromEnv: DEX_DEMO_PASSWORD_HASH

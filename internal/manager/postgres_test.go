@@ -1,0 +1,137 @@
+package manager
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	api "example.com/secret-manager/gen/manager/v1"
+	"example.com/secret-manager/internal/seal"
+	"example.com/secret-manager/internal/storage"
+	"github.com/prometheus/client_golang/prometheus"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+
+func TestPostgresLifecycle(t *testing.T) {
+	dsn := os.Getenv("MANAGER_TEST_DSN")
+	if dsn == "" {
+		t.Skip("set MANAGER_TEST_DSN to an empty TLS-enabled test database")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	pool, err := storage.Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if err := storage.Migrate(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	newReplica := func(suite seal.Suite) *Manager {
+		instance := New(pool, suite, nil, []string{"test-admin"}, "urn:smoke-test", io.Discard, prometheus.NewRegistry())
+		t.Cleanup(instance.Close)
+		return instance
+	}
+	first, second := newReplica(seal.AES), newReplica(seal.GOST)
+	admin := WithIdentity(ctx, Identity{Principal: "oidc:test-admin"})
+	workload := WithIdentity(ctx, Identity{Principal: "k8s:team:app", Namespace: "team"})
+	other := WithIdentity(ctx, Identity{Principal: "k8s:other:app", Namespace: "other"})
+	initialized, err := first.Initialize(admin, &api.InitializeRequest{Mode: api.SealMode_SEAL_MODE_SHAMIR, Shares: 3, Threshold: 2})
+	if err != nil || len(initialized.Shares) != 3 {
+		t.Fatalf("initialize: %v", err)
+	}
+	parts := initialized.Shares
+	if _, err := first.ConfirmInitialize(admin, &api.ConfirmInitializeRequest{SetupId: initialized.SetupId,
+		Shares: [][]byte{append([]byte(nil), parts[0]...), append([]byte(nil), parts[1]...)}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := second.Unseal(admin, &api.UnsealRequest{Share: parts[1]}); err != nil {
+		t.Fatal(err)
+	}
+	if state, err := second.Unseal(admin, &api.UnsealRequest{Share: parts[2]}); err != nil || state.Sealed {
+		t.Fatalf("unseal another replica: %v", err)
+	}
+	project, err := first.CreateProject(admin, &api.CreateProjectRequest{
+		Project: &api.Project{Name: "test-app", Environment: "dev", Namespace: "team"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, principal := range []string{"k8s:team:app", "k8s:other:app"} {
+		if _, err := first.SetGrant(admin, &api.SetGrantRequest{ProjectId: project.Id,
+			Grant: &api.Grant{Principal: principal, Role: api.Role_ROLE_READER}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write := func(instance *Manager, value string, expected uint64) *api.Version {
+		version, err := instance.WriteSecret(admin, &api.WriteSecretRequest{ProjectId: project.Id,
+			Name: "password", Value: []byte(value), ExpectedVersion: &expected})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return version
+	}
+	if a, b := write(first, "old-data", 0), write(second, "new-data", 1); a.EncryptionSuite != string(seal.AES) ||
+		b.EncryptionSuite != string(seal.GOST) {
+		t.Fatalf("algorithm metadata: %s vs %s", a.EncryptionSuite, b.EncryptionSuite)
+	}
+	read := func(instance *Manager, authenticated context.Context, version uint64) (*api.SecretValue, error) {
+		return instance.ReadSecret(authenticated, &api.ReadSecretRequest{ProjectId: project.Id, Name: "password", Version: version})
+	}
+	for _, check := range []struct {
+		instance *Manager
+		version  uint64
+		value    string
+	}{{first, 0, "new-data"}, {second, 1, "old-data"}} {
+		value, err := read(check.instance, workload, check.version)
+		if err != nil || string(value.Value) != check.value {
+			t.Fatalf("cross-suite read: %v", err)
+		}
+	}
+	if _, err := read(second, other, 0); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("namespace isolation: %v", err)
+	}
+	rollback, err := second.Rollback(admin, &api.RollbackRequest{ProjectId: project.Id, Name: "password", Version: 1})
+	if err != nil || rollback.Number != 3 || rollback.RolledBackFrom != 1 || rollback.EncryptionSuite != string(seal.GOST) {
+		t.Fatalf("rollback: %v", err)
+	}
+	if value, err := read(first, workload, 0); err != nil || string(value.Value) != "old-data" {
+		t.Fatalf("rolled-back value: %v", err)
+	}
+	page, err := first.ListVersions(workload, &api.SecretRef{ProjectId: project.Id, Name: "password", Limit: 2})
+	if err != nil || len(page.Versions) != 2 || page.NextBeforeVersion != 2 {
+		t.Fatalf("version pagination: %v", err)
+	}
+	next, err := first.ListVersions(workload, &api.SecretRef{ProjectId: project.Id, Name: "password", BeforeVersion: 2, Limit: 2})
+	if err != nil || len(next.Versions) != 1 || next.Versions[0].Number != 1 || next.NextBeforeVersion != 0 {
+		t.Fatalf("version pagination continuation: %v", err)
+	}
+	audit, err := first.SearchAudit(admin, &api.SearchAuditRequest{ProjectId: project.Id, Action: "secret.read"})
+	if err != nil || len(audit.Events) != 4 {
+		t.Fatalf("read audit count: %v", err)
+	}
+	for _, event := range audit.Events {
+		if strings.Contains(event.CloudeventJson, "old-data") || strings.Contains(event.CloudeventJson, "new-data") {
+			t.Fatal("plaintext in audit")
+		}
+	}
+	// Force audit insertion to fail and check that the secret update rolls back.
+	if _, err := pool.Exec(ctx, "ALTER TABLE audit_logs ADD CONSTRAINT block_write CHECK (action <> 'secret.write') NOT VALID"); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_, _ = pool.Exec(context.Background(), "ALTER TABLE audit_logs DROP CONSTRAINT IF EXISTS block_write")
+	}()
+	if _, err := second.WriteSecret(admin, &api.WriteSecretRequest{ProjectId: project.Id, Name: "password", Value: []byte("blocked")}); status.Code(err) != codes.Unavailable {
+		t.Fatalf("audit failure handling: %v", err)
+	}
+	var current int
+	if err := pool.QueryRow(ctx, "SELECT current_version FROM secrets WHERE project_id=$1 AND name=$2", project.Id, "password").
+		Scan(&current); err != nil || current != 3 {
+		t.Fatal(fmt.Errorf("audit failure committed the update: version=%d, error=%v", current, err))
+	}
+}

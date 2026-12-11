@@ -1,0 +1,214 @@
+package manager
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"strings"
+	"sync"
+	"time"
+
+	api "example.com/secret-manager/gen/manager/v1"
+	"example.com/secret-manager/internal/seal"
+	"example.com/secret-manager/internal/storage"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/prometheus/client_golang/prometheus"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+
+type Identity struct {
+	Principal string
+	Namespace string
+}
+
+type identityKey struct{}
+
+func WithIdentity(ctx context.Context, identity Identity) context.Context {
+	return context.WithValue(ctx, identityKey{}, identity)
+}
+
+func Actor(ctx context.Context) Identity {
+	identity, _ := ctx.Value(identityKey{}).(Identity)
+	return identity
+}
+
+type Manager struct {
+	api.UnimplementedManagerServer
+	db      *pgxpool.Pool
+	suite   seal.Suite
+	kms     seal.KMS
+	admins  map[string]bool
+	source  string
+	output  io.Writer
+	logMu   sync.Mutex
+	ops     *prometheus.CounterVec
+	keyMu   sync.RWMutex
+	key     []byte
+	shares  map[byte][]byte
+	partial uuid.UUID
+	expires time.Time
+}
+
+func New(db *pgxpool.Pool, suite seal.Suite, kms seal.KMS, adminSubjects []string, auditSource string, output io.Writer,
+	registry prometheus.Registerer) *Manager {
+	m := &Manager{db: db, suite: suite, kms: kms, admins: map[string]bool{}, source: auditSource, output: output,
+		shares: map[byte][]byte{}}
+	for _, subject := range adminSubjects {
+		m.admins["oidc:"+subject] = true
+	}
+	m.ops = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "secret_manager_operations_total",
+		Help: "Audited operations by action and result.",
+	}, []string{"action", "outcome"})
+	registry.MustRegister(m.ops)
+	return m
+}
+
+func (m *Manager) IsAdmin(actor Identity) bool { return m.admins[actor.Principal] }
+
+func (m *Manager) admin(ctx context.Context) error {
+	if !m.IsAdmin(Actor(ctx)) {
+		return status.Error(codes.PermissionDenied, "administrator required")
+	}
+	return nil
+}
+
+func (m *Manager) Ready() bool {
+	m.keyMu.RLock()
+	defer m.keyMu.RUnlock()
+	return len(m.key) == seal.KeySize
+}
+
+func (m *Manager) withKey(fn func([]byte) error) error {
+	m.keyMu.RLock()
+	defer m.keyMu.RUnlock()
+	if len(m.key) != seal.KeySize {
+		return status.Error(codes.FailedPrecondition, "replica is sealed")
+	}
+	return fn(m.key)
+}
+
+func (m *Manager) Close() {
+	m.keyMu.Lock()
+	defer m.keyMu.Unlock()
+	clear(m.key)
+	m.key = nil
+	m.resetShares()
+}
+
+type auditData struct {
+	Action    string `json:"action"`
+	Principal string `json:"principal"`
+	Project   string `json:"projectId,omitempty"`
+	Name      string `json:"name,omitempty"`
+	Version   uint64 `json:"version,omitempty"`
+	Outcome   string `json:"outcome"`
+}
+
+type cloudEvent struct {
+	SpecVersion string    `json:"specversion"`
+	ID          string    `json:"id"`
+	Source      string    `json:"source"`
+	Type        string    `json:"type"`
+	Time        time.Time `json:"time"`
+	ContentType string    `json:"datacontenttype"`
+	Data        auditData `json:"data"`
+}
+
+func (m *Manager) audited(ctx context.Context, project uuid.UUID, audit auditData, fn func(pgx.Tx, *auditData) error) error {
+	tx, err := m.db.Begin(ctx)
+	if err != nil {
+		return unavailable()
+	}
+	defer storage.Rollback(tx)
+	savepoint, err := tx.Begin(ctx)
+	if err != nil {
+		return unavailable()
+	}
+	defer storage.Rollback(savepoint)
+	operation := fn(savepoint, &audit)
+	if operation != nil {
+		if err := savepoint.Rollback(ctx); err != nil {
+			return unavailable()
+		}
+		if _, ok := status.FromError(operation); !ok {
+			operation = status.Error(codes.Internal, "operation failed")
+		}
+	} else if err := savepoint.Commit(ctx); err != nil {
+		return unavailable()
+	}
+
+	audit.Principal = Actor(ctx).Principal
+	audit.Outcome = status.Code(operation).String()
+	var projectID any
+	if project != uuid.Nil {
+		projectID = project
+		audit.Project = project.String()
+	}
+	id := uuid.New()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	event, err := json.Marshal(cloudEvent{"1.0", id.String(), m.source, "io.secretmanager." + audit.Action,
+		now, "application/json", audit})
+	if err != nil {
+		return status.Error(codes.Internal, "encode audit event")
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO audit_logs(recorded_at,event_id,project_id,principal,action,secret_name,outcome,event)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, now, id, projectID, audit.Principal, audit.Action, audit.Name, audit.Outcome, event)
+	if err != nil || tx.Commit(ctx) != nil {
+		return unavailable()
+	}
+	m.ops.WithLabelValues(audit.Action, audit.Outcome).Inc()
+	m.logMu.Lock()
+	defer m.logMu.Unlock()
+	_, _ = m.output.Write(append(event, '\n'))
+	return operation
+}
+
+func unavailable() error { return status.Error(codes.Unavailable, "storage or audit unavailable") }
+
+func (m *Manager) authorize(ctx context.Context, tx pgx.Tx, project uuid.UUID, role api.Role) error {
+	actor := Actor(ctx)
+	if actor.Principal == "" {
+		return status.Error(codes.Unauthenticated, "credential required")
+	}
+	var namespace string
+	err := tx.QueryRow(ctx, "SELECT namespace FROM projects WHERE id=$1", project).Scan(&namespace)
+	if errors.Is(err, pgx.ErrNoRows) {
+		if m.IsAdmin(actor) {
+			return status.Error(codes.NotFound, "project not found")
+		}
+		return status.Error(codes.PermissionDenied, "project access denied")
+	}
+	if err != nil {
+		return err
+	}
+	if m.IsAdmin(actor) {
+		return nil
+	}
+	if actor.Namespace != "" && actor.Namespace != namespace {
+		return status.Error(codes.PermissionDenied, "project access denied")
+	}
+	var granted int16
+	err = tx.QueryRow(ctx, "SELECT role FROM project_grants WHERE project_id=$1 AND principal=$2 FOR SHARE",
+		project, actor.Principal).Scan(&granted)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && granted < int16(role)) {
+		return status.Error(codes.PermissionDenied, "project access denied")
+	}
+	return err
+}
+
+func ValidPrincipal(p string) bool {
+	if len(p) > 512 || strings.ContainsAny(p, "\x00\r\n\t ") {
+		return false
+	}
+	for _, prefix := range []string{"oidc:", "k8s:", "spiffe://"} {
+		if strings.HasPrefix(p, prefix) && len(p) > len(prefix) {
+			return true
+		}
+	}
+	return false
+}

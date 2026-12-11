@@ -1,0 +1,22 @@
+replicaCount: 2
+cnpg:
+  enabled: true
+metrics:
+  enabled: true
+encryptionSuite: kuznyechik-mgm
+kms:
+  enabled: true
+  sidecar:
+    image: localhost/test/kms-plugin:example
+spiffe:
+  enabled: true
+  trustDomain: example.org
+csi:
+  enabled: true
+  backendCASecret: manager-backend-ca
+oidc:
+  issuer: https://id.example.org/realms/operations
+  publicOrigin: https://manager.example.org
+  clientID: manager
+  clientSecretRef: manager-oidc
+  adminSubjects: [setup-admin]

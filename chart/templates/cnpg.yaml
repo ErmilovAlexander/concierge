@@ -1,0 +1,21 @@
+{{- if .Values.cnpg.enabled -}}
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: {{ include "secret-manager.cnpg" . }}
+spec:
+  instances: {{ .Values.cnpg.instances }}
+  enableSuperuserAccess: false
+  {{- with .Values.cnpg.imageName }}
+  imageName: {{ . | quote }}
+  {{- end }}
+  bootstrap:
+    initdb:
+      database: manager
+      owner: manager
+  storage:
+    size: {{ .Values.cnpg.storageSize | quote }}
+    {{- with .Values.cnpg.storageClass }}
+    storageClass: {{ . | quote }}
+    {{- end }}
+{{- end }}

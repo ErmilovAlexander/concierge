@@ -1,0 +1,296 @@
+import React, { useEffect, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import './style.css';
+
+const shamir = 'SEAL_MODE_SHAMIR';
+const kms = 'SEAL_MODE_KMS_V2';
+const roles = [['ROLE_READER', 'Чтение'], ['ROLE_WRITER', 'Запись'], ['ROLE_ADMIN', 'Администратор проекта']];
+const tabs = [['secrets', 'Секреты'], ['grants', 'Доступ'], ['audit', 'Аудит']];
+const secretURL = (project, name) => '/v1/projects/' + project + '/secrets/' + encodeURIComponent(name);
+const date = value => new Date(value).toLocaleString('ru');
+const toBytes = value => btoa(Array.from(new TextEncoder().encode(value), byte => String.fromCharCode(byte)).join(''));
+const toText = value => new TextDecoder('utf-8', { fatal: true }).decode(Uint8Array.from(atob(value), ch => ch.charCodeAt(0)));
+
+async function call(path, method = 'GET', body) {
+  const response = await fetch(path, { method, cache: 'no-store',
+    headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body) });
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}));
+    throw new Error(data.message || (response.status === 401 ? 'Войдите в систему' : 'Запрос не выполнен (' + response.status + ')'));
+  }
+  return response.status === 204 ? {} : response.json();
+}
+
+function Action({ children, onClick, kind = 'quiet', type = 'button', disabled }) {
+  return <button className={kind} type={type} onClick={onClick} disabled={disabled}>{children}</button>;
+}
+
+function App() {
+  const [system, setSystem] = useState(null);
+  const [session, setSession] = useState(undefined);
+  const [error, setError] = useState('');
+  const [pending, setPending] = useState(false);
+  async function run(action) {
+    setPending(true);
+    setError('');
+    try { await action(); } catch (e) { setError(e.message); }
+    finally { setPending(false); }
+  }
+  const refresh = () => call('/v1/system').then(setSystem);
+  useEffect(() => {
+    refresh().catch(e => setError(e.message));
+    call('/auth/me').then(setSession).catch(() => setSession(null));
+  }, []);
+  return <>
+    <header className="top"><div className="brand"><span className="mark" aria-hidden="true">◆</span>Secret Manager</div>
+      <div className="top-actions">
+        {system && <span className={'health ' + (system.sealed ? 'sealed' : '')}>{system.sealed ? 'Запечатан' : 'Активен'}</span>}
+        {session && <Action onClick={() => run(async () => { await call('/auth/logout', 'POST'); location.assign('/'); })}>Выйти</Action>}
+      </div>
+    </header>
+    {error && <div className="error" role="alert">{error}</div>}
+    {session === undefined ? <p className="center">Загрузка…</p> :
+      !session ? <main className="setup"><h1>Управление секретами</h1><p>Войдите через корпоративный OIDC.</p><a className="primary" href="/auth/login">Войти</a></main> :
+      !system ? <main className="setup"><Action onClick={() => run(refresh)}>Обновить статус</Action></main> :
+      !system.initialized || system.sealed ? <Setup {...{ system, setSystem, session, run, pending, refresh }} /> :
+      <Dashboard {...{ session, run, pending }} />}
+  </>;
+}
+
+function Setup({ system, setSystem, session, run, pending, refresh }) {
+  const [mode, setMode] = useState(shamir);
+  const [setup, setSetup] = useState(null);
+  if (!session.admin) return <main className="setup"><h1>{system.initialized ? 'Реплика запечатана' : 'Требуется инициализация'}</h1>
+    <p>Попросите администратора выполнить настройку.</p><Action onClick={() => run(refresh)}>Обновить статус</Action></main>;
+  if (setup) {
+    const savePart = (share, index) => {
+      const file = URL.createObjectURL(new Blob([share + '\n'], { type: 'text/plain' }));
+      const link = document.createElement('a');
+      link.href = file;
+      link.download = 'unseal-part-' + (index + 1) + '.txt';
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(file), 1000);
+    };
+    return <main className="setup"><h1>Сохраните доли ключа</h1>
+      <p>Передайте каждый файл отдельному администратору. Для распечатывания понадобятся {setup.system.threshold} доли.</p>
+      <ol className="shares">{setup.shares.map((share, index) => <li key={index}><code>{share}</code>
+        <Action onClick={() => savePart(share, index)}>Скачать</Action></li>)}</ol>
+      <form onSubmit={event => {
+        event.preventDefault();
+        run(async () => {
+          const result = await call('/v1/system/confirm', 'POST', { setupId: setup.setupId, shares: setup.shares.slice(0, setup.system.threshold) });
+          setSetup(null);
+          setSystem(result);
+        });
+      }}>
+        <label className="check"><input type="checkbox" required /> Доли сохранены и переданы администраторам</label>
+        <Action kind="primary" type="submit" disabled={pending}>Завершить настройку</Action>
+      </form>
+    </main>;
+  }
+  if (!system.initialized) return <main className="setup"><h1>Первый запуск</h1>
+    {system.pending && <p>Есть незавершённая настройка. Повторное создание выпускает новый набор долей.</p>}
+    <form onSubmit={event => {
+      event.preventDefault();
+      const data = new FormData(event.currentTarget);
+      run(async () => {
+        const result = await call('/v1/system/initialize', 'POST', mode === shamir ?
+          { mode, shares: Number(data.get('shares')), threshold: Number(data.get('threshold')) } : { mode });
+        if (result.shares.length) setSetup(result);
+        else setSystem(result.system);
+      });
+    }}>
+      <label>Режим распечатывания<select value={mode} onChange={event => setMode(event.target.value)}>
+        <option value={shamir}>Кворум Шамира</option>
+        <option value={kms} disabled={!system.kmsConfigured}>Kubernetes KMS v2</option>
+      </select></label>
+      {mode === shamir && <div className="two"><label>Число долей<input name="shares" type="number" min="2" max="16" defaultValue="5" required /></label>
+        <label>Порог<input name="threshold" type="number" min="2" max="16" defaultValue="3" required /></label></div>}
+      <Action kind="primary" type="submit" disabled={pending}>{mode === shamir ? 'Создать ключи' : 'Инициализировать через KMS'}</Action>
+    </form>
+  </main>;
+
+  return <main className="setup"><h1>Распечатывание</h1>
+    {system.mode === shamir ? <>
+      <p>Собрано долей на этой реплике: {system.progress} из {system.threshold}.</p>
+      <form onSubmit={event => {
+        event.preventDefault();
+        const form = event.currentTarget;
+        const share = new FormData(form).get('share').trim();
+        form.reset();
+        run(async () => setSystem(await call('/v1/system/unseal', 'POST', { share })));
+      }}><label>Доля ключа<input name="share" type="password" autoComplete="off" required /></label>
+        <Action type="submit" kind="primary" disabled={pending}>Передать долю</Action></form>
+    </> : <p>Ожидание восстановления ключа через KMS.</p>}
+    <Action onClick={() => run(refresh)} disabled={pending}>Обновить статус</Action>
+  </main>;
+}
+
+function Dashboard({ session, run, pending }) {
+  const [projects, setProjects] = useState([]);
+  const [selected, setSelected] = useState('');
+  const [tab, setTab] = useState('secrets');
+  const [create, setCreate] = useState(false);
+  async function loadProjects() {
+    const result = await call('/v1/projects');
+    setProjects(result.projects);
+    return result.projects;
+  }
+  useEffect(() => { run(async () => { const rows = await loadProjects(); if (rows.length) setSelected(rows[0].id); }); }, []);
+  const project = projects.find(item => item.id === selected);
+  return <div className="layout">
+    <aside><div className="aside-head"><h2>Проекты</h2>{session.admin && <Action onClick={() => setCreate(!create)}>{create ? 'Закрыть' : '+ Проект'}</Action>}</div>
+      {create && <form onSubmit={event => {
+        event.preventDefault();
+        const data = Object.fromEntries(new FormData(event.currentTarget));
+        run(async () => { const next = await call('/v1/projects', 'POST', data); await loadProjects(); setSelected(next.id); setCreate(false); });
+      }}>
+        <label>Имя<input name="name" required /></label><label>Окружение<input name="environment" required /></label>
+        <label>Namespace<input name="namespace" required /></label><Action kind="primary" type="submit" disabled={pending}>Создать</Action>
+      </form>}
+      <nav aria-label="Проекты">{projects.map(item => <button key={item.id} className={'project ' + (item.id === selected ? 'current' : '')}
+        onClick={() => { setSelected(item.id); setTab('secrets'); }}>
+        <strong>{item.name}</strong><small>{item.environment} / {item.namespace}</small>
+      </button>)}</nav>
+    </aside>
+    <main className="workspace">{project ? <>
+      <div className="project-title"><div><p className="muted">{project.environment} / {project.namespace}</p><h1>{project.name}</h1></div>
+        <small title="Идентификатор проекта">{project.id}</small></div>
+      <nav className="tabs" aria-label="Разделы проекта">{tabs.map(([id, label]) => <button className={tab === id ? 'current' : ''} key={id}
+        onClick={() => setTab(id)}>{label}</button>)}</nav>
+      {tab === 'secrets' && <Secrets key={selected} project={selected} {...{ run, pending }} />}
+      {tab === 'grants' && <Grants key={selected} project={selected} {...{ run, pending }} />}
+      {tab === 'audit' && <Audit key={selected} project={selected} {...{ run, pending }} />}
+    </> : <h1>Выберите проект</h1>}</main>
+  </div>;
+}
+
+function Secrets({ project, run, pending }) {
+  const [secrets, setSecrets] = useState([]);
+  const [cursor, setCursor] = useState('');
+  const [active, setActive] = useState('');
+  const [versions, setVersions] = useState([]);
+  const [versionCursor, setVersionCursor] = useState('0');
+  const [shown, setShown] = useState(null);
+  const [edit, setEdit] = useState(false);
+  async function load(after = '') {
+    const result = await call('/v1/projects/' + project + '/secrets?afterName=' + encodeURIComponent(after));
+    setSecrets(rows => after ? [...rows, ...result.secrets] : result.secrets);
+    setCursor(result.nextAfterName);
+  }
+  async function select(name) {
+    setShown(null);
+    const result = await call(secretURL(project, name) + '/versions');
+    setActive(name);
+    setVersions(result.versions);
+    setVersionCursor(result.nextBeforeVersion);
+  }
+  async function loadVersions() {
+    const result = await call(secretURL(project, active) + '/versions?beforeVersion=' + versionCursor);
+    setVersions(rows => [...rows, ...result.versions]);
+    setVersionCursor(result.nextBeforeVersion);
+  }
+  useEffect(() => { run(load); }, [project]);
+  return <section><div className="section-head"><h2>Секреты</h2>
+    <Action onClick={() => { setShown(null); setActive(''); setEdit(!edit); }}>{edit ? 'Закрыть форму' : '+ Секрет'}</Action></div>
+    {edit && <form className="panel" key={active || 'new'} onSubmit={event => {
+      event.preventDefault();
+      const form = event.currentTarget;
+      const data = new FormData(form);
+      form.reset();
+      run(async () => {
+        await call(secretURL(project, data.get('name')) + '/value', 'PUT', {
+          value: toBytes(data.get('value')), expectedVersion: active ? versions[0]?.number : '0',
+        });
+        await load();
+        await select(data.get('name'));
+        setEdit(false);
+      });
+    }}>
+      <label>Имя<input name="name" defaultValue={active} readOnly={!!active} required pattern="[a-z0-9-]+" /></label>
+      <label>Значение<textarea name="value" autoComplete="off" spellCheck="false" required /></label>
+      <Action kind="primary" type="submit" disabled={pending}>Сохранить версию</Action>
+    </form>}
+    <div className="split"><div className="panel list">
+      {secrets.length === 0 && <p className="muted">В проекте пока нет секретов.</p>}
+      {secrets.map(row => <button key={row.name} className={'row ' + (active === row.name ? 'current' : '')}
+        onClick={() => { setEdit(false); run(() => select(row.name)); }}><strong>{row.name}</strong><span>v{row.currentVersion}</span></button>)}
+      {cursor && <Action onClick={() => run(() => load(cursor))}>Ещё</Action>}
+    </div>
+    {active && <div className="panel"><div className="section-head"><h3>{active}</h3>
+      <Action onClick={() => { setShown(null); setEdit(true); }}>Новая версия</Action></div>
+      {versions.map((row, i) => <div className="version" key={row.number}>
+        <span><strong>v{row.number}</strong> {date(row.createdAt)} <small>{row.encryptionSuite}</small> {row.rolledBackFrom !== '0' && <small>из v{row.rolledBackFrom}</small>}</span>
+        <Action onClick={() => run(async () => {
+          if (shown?.number === row.number) { setShown(null); return; }
+          const result = await call(secretURL(project, active) + '/value?version=' + row.number);
+          let value;
+          try { value = toText(result.value); } catch { value = 'Base64: ' + result.value; }
+          setShown({ number: row.number, value });
+        })}>{shown?.number === row.number ? 'Скрыть' : 'Показать'}</Action>
+        {i !== 0 && <Action onClick={() => run(async () => {
+          await call(secretURL(project, active) + '/rollback', 'POST', { version: row.number, expectedVersion: versions[0].number });
+          await load(); await select(active);
+        })}>Откатить</Action>}
+      </div>)}
+      {versionCursor !== '0' && <Action onClick={() => run(loadVersions)}>Ещё версии</Action>}
+      {shown && <pre className="secret-value">{shown.value}</pre>}
+    </div>}</div>
+  </section>;
+}
+
+function Grants({ project, run, pending }) {
+  const route = '/v1/projects/' + project + '/grants';
+  const [grants, setGrants] = useState([]);
+  const load = async () => { const result = await call(route); setGrants(result.grants); };
+  useEffect(() => { run(load); }, [project]);
+  return <section><h2>Права доступа</h2>
+    <form className="panel inline" onSubmit={event => {
+      event.preventDefault();
+      const data = Object.fromEntries(new FormData(event.currentTarget));
+      run(async () => { await call(route, 'PUT', { grant: data }); await load(); });
+    }}>
+      <label>Идентификатор<input name="principal" placeholder="k8s:namespace:account" required /></label>
+      <label>Роль<select name="role">{roles.map(([id, name]) => <option value={id} key={id}>{name}</option>)}</select></label>
+      <Action kind="primary" type="submit" disabled={pending}>Назначить</Action>
+    </form>
+    <div className="panel">{grants.map(grant => <div className="wide-row" key={grant.principal}>
+      <strong>{grant.principal}</strong><span>{roles.find(([id]) => id === grant.role)?.[1]}</span>
+      <Action onClick={() => run(async () => { await call(route + '?principal=' + encodeURIComponent(grant.principal), 'DELETE'); await load(); })}>Отозвать</Action>
+    </div>)}</div>
+  </section>;
+}
+
+function Audit({ project, run, pending }) {
+  const [data, setData] = useState([]);
+  const [next, setNext] = useState('');
+  const [params, setParams] = useState({});
+  async function search(filters, token = '') {
+    const query = new URLSearchParams(Object.entries({ ...filters, pageToken: token }).filter(([, value]) => value));
+    const reply = await call('/v1/projects/' + project + '/audit?' + query);
+    setData(rows => [...(token ? rows : []), ...reply.events.map(item => JSON.parse(item.cloudeventJson))]);
+    setNext(reply.nextPageToken);
+  }
+  useEffect(() => { run(() => search({})); }, [project]);
+  return <section><h2>Журнал аудита</h2>
+    <form className="panel inline" onSubmit={event => {
+      event.preventDefault();
+      const filters = Object.fromEntries(new FormData(event.currentTarget));
+      if (filters.since) filters.since = new Date(filters.since).toISOString();
+      setParams(filters);
+      run(() => search(filters));
+    }}>
+      <label>Пользователь<input name="principal" /></label><label>Действие<input name="action" placeholder="secret.read" /></label>
+      <label>Секрет<input name="name" /></label><label>С даты<input name="since" type="datetime-local" /></label>
+      <Action kind="primary" type="submit" disabled={pending}>Найти</Action>
+    </form>
+    <div className="panel audit"><table><thead><tr><th>Время</th><th>Действие</th><th>Пользователь</th><th>Секрет</th><th>Результат</th></tr></thead>
+      <tbody>{data.map(event => <tr key={event.id}><td>{date(event.time)}</td><td>{event.data.action}</td>
+        <td>{event.data.principal}</td><td>{event.data.name}</td><td>{event.data.outcome}</td></tr>)}</tbody></table>
+      {next && <Action onClick={() => run(() => search(params, next))}>Ещё</Action>}
+    </div>
+  </section>;
+}
+
+createRoot(document.getElementById('root')).render(<App />);

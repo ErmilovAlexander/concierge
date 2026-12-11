@@ -1,2 +1,109 @@
 # concierge
 Lightweight, HA secrets management service for Kubernetes backed by PostgreSQL. Features Shamir's Secret Sharing, KMS v2 auto-unseal, CloudEvents audit logs, and native integration with ESO, CSI Driver, and VictoriaMetrics.
+
+## 1. Данные, шифрование и API
+
+```mermaid
+erDiagram
+    PROJECTS ||--o{ SECRETS : contains
+    PROJECTS ||--o{ PROJECT_GRANTS : authorizes
+    SECRETS ||--|{ SECRET_VERSIONS : has
+    PROJECTS o|--o{ AUDIT_LOGS : scopes
+    SYSTEM_STATE {
+        boolean initialized
+        uuid setup_id
+        text mode
+        bytea verifier
+        bytea kms_ciphertext
+    }
+    PROJECTS {
+        uuid id PK
+        text name
+        text environment
+        text namespace
+    }
+    SECRETS {
+        uuid id PK
+        uuid project_id FK
+        text name
+        bigint current_version
+    }
+    SECRET_VERSIONS {
+        uuid secret_id PK
+        bigint version PK
+        bytea ciphertext
+        bytea wrapped_dek
+        text encryption_suite
+        bigint rolled_back_from
+    }
+    PROJECT_GRANTS {
+        uuid project_id PK
+        text principal PK
+        smallint role
+    }
+    AUDIT_LOGS {
+        timestamptz recorded_at PK
+        uuid event_id PK
+        uuid project_id
+        jsonb event
+    }
+```
+
+- **Проекты и окружения.** Уникальная тройка `(name, environment, namespace)` задаёт область доступа. `current_version` защищён от ссылки на отсутствующую версию отложенным внешним ключом. Откат создаёт следующую версию с новым DEK и ссылкой `rolled_back_from`. Клиент может передать `expectedVersion` для защиты от записи поверх параллельного изменения.
+- **Envelope Encryption.** Для каждой версии генерируется случайный DEK длиной 32 байта. DEK шифрует секрет, мастер-ключ защищает DEK. AEAD проверяет назначение операции, UUID проекта и секрета и номер версии. Для записи доступен `ENCRYPTION_SUITE=aes-256-gcm` или `ENCRYPTION_SUITE=kuznyechik-mgm`. По умолчанию используется AES. Для MGM из мастер-ключа выводится отдельный ключ оборачивания через HKDF-SHA-256. Алгоритм чтения берётся из строки версии. Переключение конфигурации действует на новые записи, включая откаты.
+- **Shamir.** Мастер инициализирует от 2 до 16 частей, показывает их и запрашивает подтверждение кворумом. В БД остаются хеши частей и проверочное значение KEK. При последующем распечатывании части подаются одной реплике. Неполный кворум удаляется из памяти по истечении 10 минут. Инициализация распечатывает первую реплику. Остальным репликам нужен собственный кворум.
+- **Auto-Unseal.** `KMS_SOCKET` задаёт абсолютный путь к локальному сокету плагина Kubernetes KMS v2. При инициализации сервис вызывает `Status`, `Encrypt` и контрольный `Decrypt`. В PostgreSQL остаются обёрнутый KEK, идентификатор ключа KMS и аннотации. При старте каждая реплика повторяет `Decrypt` с сохранёнными метаданными. Настройки HSM или облачного KMS задаются у выбранного плагина. [Спецификация Kubernetes KMS](https://kubernetes.io/docs/tasks/administer-cluster/kms-provider/)
+- **Контракт.** [Proto3](api/manager/v1/manager.proto) задаёт нативный gRPC и привязки REST. [Swagger](gen/secret-manager.swagger.json) и Go stubs сгенерированы через gRPC-Gateway. Полезная нагрузка `bytes` в REST передаётся base64. Адрес gRPC совпадает с HTTPS-портом. CLI может использовать `grpcurl -proto api/manager/v1/manager.proto` с локальным include-путём для Google API или HTTPS REST. Контроллеры используют сгенерированный gRPC-клиент.
+
+## 2. Сервер, доступ и наблюдаемость
+
+- **PostgreSQL.** `pgxpool` требует одну конечную точку с `sslmode=verify-full`. `goose` применяет встроенные миграции под PostgreSQL advisory lock. Операция работает в savepoint общей транзакции. Бэкенд фиксирует значение и CloudEvent одним коммитом. При отказе проверки операция откатывается до savepoint и результат записывается в аудит. При сбое вставки аудита значение клиенту не выдаётся и запись секрета не фиксируется. Проверки входного формата и ошибки аутентификации до вызова операции возвращаются на уровне API.
+- **RBAC.** `reader` читает, `writer` также записывает и откатывает, `admin` управляет доступом и читает аудит проекта. Для workload одновременно проверяются роль и точное совпадение namespace. Доступ получают идентификаторы `k8s:namespace:account`, `spiffe://trust-domain/ns/namespace/sa/account` и `oidc:subject`. OIDC-администраторы из `OIDC_ADMIN_SUBJECTS` создают проекты и управляют инициализацией.
+- **Kubernetes и SPIFFE.** TokenReview требует настроенную аудиторию и проверяет, что ответ относится к Kubernetes ServiceAccount. Для SPIRE задайте `SPIFFE_TRUST_DOMAIN` и `SPIFFE_ENDPOINT_SOCKET`. Дополнительный TLS-порт проверяет цепочку X.509-SVID и trust domain через SPIFFE Workload API. Используйте SPIRE registration entries с путём `/ns/<namespace>/sa/<serviceaccount>`. [TokenReview](https://kubernetes.io/docs/reference/access-authn-authz/authentication/) · [Go SPIFFE](https://pkg.go.dev/github.com/spiffe/go-spiffe/v2/spiffetls/tlsconfig)
+- **Аудит и метрики.** У каждого CloudEvent есть ID, время, источник, субъект, действие, результат и, если применимо, проект, имя и версия секрета. В базу и stdout попадает один и тот же JSON. PostgreSQL служит долговременным журналом. Для доставки в SIEM/Kafka подключите сборщик stdout. Событие печатается после коммита, поэтому завершение процесса сразу после коммита может оставить запись только в БД. Миграция создаёт 13 месячных UTC-партиций и default-партицию. Для длительной эксплуатации планируйте создание новых месячных партиций и retention. Метрики и пробы доступны на внутреннем порту 9090.
+
+## 3. Доставка и ротация
+
+| Интеграция | Как работает |
+| --- | --- |
+| [ESO Webhook](deploy/eso.yaml) | `SecretStore` запрашивает значение через HTTPS и передаёт короткоживущий TokenRequest-токен учётной записи, которой выдали роль `reader`. ESO забирает `$.value`, декодирует base64 и создаёт Kubernetes Secret. Заголовок `X-Secret-Version` и поле `version` отражают версию. Namespace хранилища и workload должны совпадать с областью RBAC. |
+| [Secrets Store CSI](deploy/csi.yaml) | DaemonSet принимает вызовы `Mount` через Unix-сокет драйвера. Подписанный подовый токен передаётся менеджеру, который проверяет его через TokenReview. Драйвер получает содержимое и `ObjectVersion` для каждого файла. На Linux секреты монтируются в tmpfs. Пример не задаёт `secretObjects` и отключает синхронизацию в Kubernetes Secret. |
+| Ротация | ESO периодически запрашивает текущую версию. Если приложение читает пароль из переменной окружения, для Deployment можно подключить Reloader аннотацией `secret.reloader.stakater.com/reload: app-password`. Для CSI включите [rotation и TokenRequest](deploy/csi-driver-values.yaml). Приложение может перечитывать файл после обновления. CSI обновляет mount и метаданные версии, цикл перезапуска Deployment задаётся отдельно. |
+
+Перед применением замените UUID проекта, namespace и DNS в примерах. Токен для ESO выпускается командой `kubectl -n app create token <service-account> --audience=secret-manager --duration=1h`; запишите его в Secret с меткой `external-secrets.io/type: webhook` и ключом `token`. Для постоянной работы этот Secret должен обновляться раньше срока действия токена. Храните его отдельно для каждого SecretStore. [ESO Webhook](https://external-secrets.io/latest/provider/webhook/) · [CSI rotation](https://secrets-store-csi-driver.sigs.k8s.io/topics/secret-auto-rotation)
+
+## 4. Интерфейс и установка
+
+SPA открывает OIDC Authorization Code Flow с PKCE и nonce. Укажите callback `<oidc.publicOrigin>/auth/callback` у Keycloak, GitLab OIDC или Microsoft Entra ID. Сессия хранится в HTTPS HttpOnly cookie. Доступны мастер настройки, список проектов и секретов, версии, откат, редактирование RBAC и фильтры CloudEvents.
+
+```bash
+make test
+make lint-chart
+make package
+docker build -t secret-manager:0.1.0 .
+helm upgrade --install manager ./chart -n security --create-namespace -f values.local.yaml
+```
+
+Подготовьте `values.local.yaml` на основе [значений чарта](chart/values.yaml). Образ должен быть доступен узлам. В отдельном TLS Secret положите `tls.crt` и `tls.key`. При использовании CSI / ESO сертификат должен покрывать DNS готового сервиса, например `manager-sm.security.svc`. Для браузера сертификат и DNS должны соответствовать `oidc.publicOrigin`. На первом запуске настройте доступ к `manager-sm-setup`. В HA-режиме Shamir направляйте очередные части к одной конкретной реплике. Обычный Service направляет запросы только на готовые реплики.
+
+Внешняя БД использует Secret с URI и отдельный Secret с CA. Для автоматического создания БД установите CloudNativePG и включите `cnpg.enabled`. VictoriaMetrics Operator подключается через `metrics.enabled`. Для KMS включите `kms.enabled` и укажите контейнер плагина с сокетом в `/var/run/kms`. ServiceMonitor другого оператора не требуется. [CloudNativePG TLS](https://cloudnative-pg.io/docs/devel/certificates/)
+
+## Сборка релиза
+
+В корне отдельного GitHub-репозитория workflows из `.github` выполняют тесты и lint. Ручной workflow `Release` собирает образ, отправляет его в OCI, генерирует CycloneDX SBOM через Syft, подписывает образ и аттестацию Cosign и пакует чарт с digest образа. Чарт отправляется в OCI и подписывается Cosign по собственному digest. Для регистрации этого OCI-репозитория используется [Artifact Hub](https://artifacthub.io/docs/topics/repositories/helm-charts/) и идентификатор из [шаблона](deploy/artifacthub-repo.example.yml). Локальный `make package` не обращается к реестру.
+
+## Воспроизведение проверок
+
+`go test ./...` запускает тесты обоих AEAD, контрольный вектор MGM из RFC 9058, проверку TokenReview и адаптера KMS v2. Для проверки с PostgreSQL задайте `MANAGER_TEST_DSN` и `MANAGER_KMS_TEST_DSN` на разные пустые базы с проверяемым TLS и выполните `go test -v ./internal/manager`. Тесты проверяют миграции, Shamir, две реплики, одновременное чтение AES и MGM, изоляцию namespace, версии, откат, атомарность аудита и восстановление KEK при старте со стендовым KMS. [RFC 7801](https://www.rfc-editor.org/rfc/rfc7801) · [RFC 9058](https://www.rfc-editor.org/rfc/rfc9058)
+
+Для обновления stubs и Swagger после правки Protobuf используйте `make generate` с protoc 33.2. В PATH должны быть `protoc-gen-go` v1.36.11, `protoc-gen-go-grpc` v1.6.0 и генераторы `protoc-gen-grpc-gateway` и `protoc-gen-openapiv2` v2.27.3.
+
+### Демостенд demo214
+
+Deployment `secret-manager-demo` в namespace `secret-manager-smoke-214` использует собранный локально бинарник, отдельный PostgreSQL и тестовый Dex с одноразовыми учётными данными. Для демонстрации выбран `kuznyechik-mgm`. Данные PostgreSQL живут в `emptyDir` и относятся к жизненному циклу пода. Для рабочих установок используйте Helm-чарт.
+
+```powershell
+kubectl --kubeconfig '<путь к kubeconfig>' -n secret-manager-smoke-214 port-forward deployment/secret-manager-demo 8443:8443 5556:5556 9090:9090
+```
+
+Откройте `https://localhost:8443`. Тестовый логин `demo-admin@example.invalid`. Для проверки TLS нужен сертификат демостенда. Для первого запуска доступны создание и подтверждение долей Шамира.
