@@ -121,6 +121,8 @@ helm upgrade --install manager ./chart -n security --create-namespace -f values.
 
 ## Сборка релиза
 
+В GitHub Actions запустите `Kubernetes artifacts`, чтобы скачать OCI-архив для `linux/amd64` и `linux/arm64`, Helm-чарт и CycloneDX SBOM для обеих архитектур. В комплекте есть `SHA256SUMS` и его подпись Cosign. Сверьте подпись по правилам проверки вашей организации и затем выполните `sha256sum --check SHA256SUMS`. Для установки в кластер импортируйте OCI-образ в доступный ему реестр и укажите его в `image.repository`. [Проверка артефактов Cosign](https://docs.sigstore.dev/cosign/verifying/verify/)
+
 В корне отдельного GitHub-репозитория workflows из `.github` выполняют тесты и lint. Ручной workflow `Release` собирает образ, отправляет его в OCI, генерирует CycloneDX SBOM через Syft, подписывает образ и аттестацию Cosign и пакует чарт с digest образа. Чарт отправляется в OCI и подписывается Cosign по собственному digest. Для регистрации этого OCI-репозитория используется [Artifact Hub](https://artifacthub.io/docs/topics/repositories/helm-charts/) и идентификатор из [шаблона](deploy/artifacthub-repo.example.yml). Локальный `make package` не обращается к реестру.
 
 ## Воспроизведение проверок

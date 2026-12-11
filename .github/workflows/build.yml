@@ -1,0 +1,70 @@
+name: Kubernetes artifacts
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Match the repository object format
+        id: git-format
+        shell: bash
+        run: |
+          case "${#GITHUB_SHA}" in
+            40) echo hash=sha1 >> "$GITHUB_OUTPUT" ;;
+            64) echo hash=sha256 >> "$GITHUB_OUTPUT" ;;
+            *) echo "Unsupported Git object format" >&2; exit 1 ;;
+          esac
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        env:
+          GIT_DEFAULT_HASH: ${{ steps.git-format.outputs.hash }}
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e
+        with:
+          version: v3.20.2
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+      - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56
+        with:
+          syft-version: v1.42.2
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
+        with:
+          cosign-release: v3.0.5
+      - name: Package Helm chart
+        run: make package
+      - name: Build Linux images
+        run: |
+          version=$(awk '$1 == "appVersion:" {print $2; exit}' chart/Chart.yaml)
+          docker buildx build --platform linux/amd64,linux/arm64 \
+            --tag "secret-manager:$version" \
+            --output type=oci,dest=dist/secret-manager.oci.tar .
+      - name: Generate and sign artifact inventory
+        working-directory: dist
+        shell: bash
+        run: |
+          for architecture in amd64 arm64; do
+            syft scan oci-archive:secret-manager.oci.tar --platform "linux/$architecture" \
+              -o "cyclonedx-json=secret-manager-$architecture.cdx.json"
+          done
+          sha256sum -- secret-manager.oci.tar secret-manager-*.tgz secret-manager-*.cdx.json > SHA256SUMS
+          cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS
+          cosign verify-blob --bundle SHA256SUMS.sigstore.json \
+            --certificate-identity "$GITHUB_SERVER_URL/$GITHUB_WORKFLOW_REF" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS
+          sha256sum --check SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: kubernetes-artifacts
+          path: |
+            dist/secret-manager.oci.tar
+            dist/secret-manager-*.tgz
+            dist/secret-manager-*.cdx.json
+            dist/SHA256SUMS
+            dist/SHA256SUMS.sigstore.json
+          if-no-files-found: error
+          compression-level: 0
