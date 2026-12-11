@@ -134,4 +134,13 @@ func TestPostgresLifecycle(t *testing.T) {
 		Scan(&current); err != nil || current != 3 {
 		t.Fatal(fmt.Errorf("audit failure committed the update: version=%d, error=%v", current, err))
 	}
+
+	first.Close()
+	restarted := newReplica(seal.AES)
+	if value, err := read(restarted, workload, 0); value != nil || status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("restarted replica returned a secret before unseal: %v", err)
+	}
+	if value, err := read(second, workload, 0); err != nil || string(value.Value) != "old-data" {
+		t.Fatalf("replica with an active key failed to serve the same version: %v", err)
+	}
 }

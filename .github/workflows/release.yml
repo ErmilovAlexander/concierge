@@ -9,9 +9,16 @@ jobs:
   publish:
     runs-on: ubuntu-latest
     steps:
+      - name: Match the repository object format
+        shell: bash
+        run: |
+          case "${#GITHUB_SHA}" in
+            40) echo GIT_DEFAULT_HASH=sha1 >> "$GITHUB_ENV" ;;
+            64) echo GIT_DEFAULT_HASH=sha256 >> "$GITHUB_ENV" ;;
+            *) echo "Unsupported Git object format" >&2; exit 1 ;;
+          esac
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ github.ref }}
           persist-credentials: false
       - uses: azure/setup-helm@v4.3.0
         with:

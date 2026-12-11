@@ -114,15 +114,3 @@ helm upgrade --install manager ./chart -n security --create-namespace -f values.
 `go test ./...` запускает тесты обоих AEAD, контрольный вектор MGM из RFC 9058, проверку TokenReview и адаптера KMS v2. Для проверки с PostgreSQL задайте `MANAGER_TEST_DSN` и `MANAGER_KMS_TEST_DSN` на разные пустые базы с проверяемым TLS и выполните `go test -v ./internal/manager`. Тесты проверяют миграции, Shamir, две реплики, одновременное чтение AES и MGM, изоляцию namespace, версии, откат, атомарность аудита и восстановление KEK при старте со стендовым KMS. [RFC 7801](https://www.rfc-editor.org/rfc/rfc7801) · [RFC 9058](https://www.rfc-editor.org/rfc/rfc9058)
 
 Для обновления stubs и Swagger после правки Protobuf используйте `make generate` с protoc 33.2. В PATH должны быть `protoc-gen-go` v1.36.11, `protoc-gen-go-grpc` v1.6.0 и генераторы `protoc-gen-grpc-gateway` и `protoc-gen-openapiv2` v2.27.3.
-
-### Демостенд demo214
-
-Deployment `secret-manager-demo` в namespace `secret-manager-smoke-214` использует собранный локально бинарник, отдельный PostgreSQL и тестовый Dex с одноразовыми учётными данными. Для демонстрации выбран `kuznyechik-mgm`. Данные PostgreSQL живут в `emptyDir` и относятся к жизненному циклу пода. Для рабочих установок используйте Helm-чарт.
-
-```powershell
-kubectl --kubeconfig '<путь к kubeconfig>' -n secret-manager-smoke-214 port-forward deployment/secret-manager-demo 8443:8443 5556:5556 9090:9090
-```
-
-Откройте `https://localhost:8443`. Тестовый логин `demo-admin@example.invalid`. Для проверки TLS нужен сертификат демостенда. Для первого запуска доступны создание и подтверждение долей Шамира.
-
-Отдельный стенд приложений на `demo214` находится в namespace `secret-manager-workloads-214`. В нём есть проекты `demo-direct-a` и `demo-direct-b`, а их поды читают секреты через REST с отдельными ServiceAccount. На этом стенде включён выбор namespace из Kubernetes. Для доступа выполните port-forward на порты `18443:8443` и `15556:15556`, затем откройте `https://localhost:18443`.
