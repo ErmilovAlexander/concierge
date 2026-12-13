@@ -141,6 +141,9 @@ func TestPostgresLifecycle(t *testing.T) {
 		Scan(&current); err != nil || current != 3 {
 		t.Fatal(fmt.Errorf("audit failure committed the update: version=%d, error=%v", current, err))
 	}
+	if _, err := pool.Exec(ctx, "ALTER TABLE audit_logs DROP CONSTRAINT block_write"); err != nil {
+		t.Fatal(err)
+	}
 
 	first.Close()
 	restarted := newReplica(seal.AES)
