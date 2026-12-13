@@ -165,10 +165,10 @@ func TestPostgresLifecycle(t *testing.T) {
 	if _, err := restarted.OpenVaultSession(ctx, session.Token); status.Code(err) != codes.FailedPrecondition {
 		t.Fatalf("sealed replica accepted operator token: %v", err)
 	}
-	if _, err := restarted.Unseal(admin, &api.UnsealRequest{Share: parts[0]}); err != nil {
+	if _, err := restarted.Unseal(admin, &api.UnsealRequest{Share: append([]byte(nil), parts[0]...)}); err != nil {
 		t.Fatal(err)
 	}
-	if state, err := restarted.Unseal(admin, &api.UnsealRequest{Share: parts[2]}); err != nil || state.Sealed {
+	if state, err := restarted.Unseal(admin, &api.UnsealRequest{Share: append([]byte(nil), parts[2]...)}); err != nil || state.Sealed {
 		t.Fatalf("recover replica: %v", err)
 	}
 	tokenLookup, err := restarted.OpenVaultSession(ctx, session.Token)
