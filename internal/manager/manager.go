@@ -54,6 +54,7 @@ type Manager struct {
 	ops        *prometheus.CounterVec
 	keyMu      sync.RWMutex
 	key        []byte
+	keyID      uuid.UUID
 	shares     map[byte][]byte
 	partial    uuid.UUID
 	expires    time.Time
@@ -89,20 +90,48 @@ func (m *Manager) Ready() bool {
 	return len(m.key) == seal.KeySize
 }
 
-func (m *Manager) withKey(fn func([]byte) error) error {
+func (m *Manager) ReadyForData(ctx context.Context) bool {
+	if !m.Ready() {
+		return false
+	}
+	var generation uuid.UUID
+	err := m.db.QueryRow(ctx, "SELECT setup_id FROM system_state WHERE singleton AND initialized").Scan(&generation)
 	m.keyMu.RLock()
 	defer m.keyMu.RUnlock()
-	if len(m.key) != seal.KeySize {
+	return err == nil && generation == m.keyID && len(m.key) == seal.KeySize
+}
+
+func (m *Manager) withKey(ctx context.Context, tx pgx.Tx, fn func(uuid.UUID, []byte) error) error {
+	if !m.Ready() {
 		return status.Error(codes.FailedPrecondition, "replica is sealed")
 	}
-	return fn(m.key)
+	var generation uuid.UUID
+	// Keep the generation stable until the caller commits its operation and audit.
+	err := tx.QueryRow(ctx, "SELECT setup_id FROM system_state WHERE singleton AND initialized FOR SHARE").Scan(&generation)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return status.Error(codes.FailedPrecondition, "system is not initialized")
+	}
+	if err != nil {
+		return unavailable()
+	}
+	m.keyMu.RLock()
+	defer m.keyMu.RUnlock()
+	if len(m.key) != seal.KeySize || generation != m.keyID {
+		return status.Error(codes.FailedPrecondition, "replica is sealed")
+	}
+	return fn(generation, m.key)
+}
+
+func (m *Manager) clearKey() {
+	clear(m.key)
+	m.key = nil
+	m.keyID = uuid.Nil
 }
 
 func (m *Manager) Close() {
 	m.keyMu.Lock()
 	defer m.keyMu.Unlock()
-	clear(m.key)
-	m.key = nil
+	m.clearKey()
 	m.resetShares()
 }
 

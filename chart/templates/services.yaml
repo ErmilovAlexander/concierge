@@ -18,7 +18,6 @@ metadata:
   name: {{ $name }}-setup
 spec:
   publishNotReadyAddresses: true
-  sessionAffinity: ClientIP
   selector: {{ include "secret-manager.selector" . | nindent 4 }}
   ports:
     - {name: https, port: 443, targetPort: https}

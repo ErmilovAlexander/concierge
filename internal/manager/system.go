@@ -26,15 +26,20 @@ type persisted struct {
 	envelope    seal.Envelope
 }
 
+type stateLock string
+
+const (
+	stateUnlocked  stateLock = ""
+	stateShared    stateLock = " FOR SHARE"
+	stateExclusive stateLock = " FOR UPDATE"
+)
+
 func getState(ctx context.Context, db interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
-}, lock bool) (persisted, error) {
+}, lock stateLock) (persisted, error) {
 	query := `SELECT coalesce(setup_id,'00000000-0000-0000-0000-000000000000'), initialized,
 		coalesce(mode,''), verifier, coalesce(threshold,0), share_hashes,
-		kms_ciphertext, coalesce(kms_key_id,''), kms_annotations FROM system_state WHERE singleton`
-	if lock {
-		query += " FOR UPDATE"
-	}
+		kms_ciphertext, coalesce(kms_key_id,''), kms_annotations FROM system_state WHERE singleton` + string(lock)
 	var state persisted
 	err := db.QueryRow(ctx, query).Scan(&state.id, &state.initialized, &state.mode, &state.verifier,
 		&state.threshold, &state.hashes, &state.envelope.Ciphertext, &state.envelope.KeyID, &state.envelope.Annotations)
@@ -55,14 +60,14 @@ func (m *Manager) describe(state persisted) *api.SystemStatus {
 	if m.partial == state.id && time.Now().Before(m.expires) {
 		progress = uint32(len(m.shares))
 	}
-	return &api.SystemStatus{Initialized: state.initialized, Sealed: len(m.key) == 0,
+	return &api.SystemStatus{Initialized: state.initialized, Sealed: !state.initialized || m.keyID != state.id || len(m.key) == 0,
 		Mode: mode, Threshold: uint32(state.threshold), Progress: progress,
 		KmsConfigured: m.kms != nil, Pending: !state.initialized && state.mode == "shamir",
 		NamespaceDiscovery: m.namespaces != nil}
 }
 
 func (m *Manager) Status(ctx context.Context, _ *emptypb.Empty) (*api.SystemStatus, error) {
-	state, err := getState(ctx, m.db, false)
+	state, err := getState(ctx, m.db, stateUnlocked)
 	if err != nil {
 		return nil, unavailable()
 	}
@@ -81,7 +86,7 @@ func (m *Manager) Initialize(ctx context.Context, req *api.InitializeRequest) (*
 			return err
 		}
 		var err error
-		state, err = getState(ctx, tx, true)
+		state, err = getState(ctx, tx, stateExclusive)
 		if err != nil {
 			return err
 		}
@@ -139,7 +144,7 @@ func (m *Manager) Initialize(ctx context.Context, req *api.InitializeRequest) (*
 		return nil, err
 	}
 	if state.initialized {
-		m.install(key)
+		m.install(state.id, key)
 	}
 	response.System = m.describe(state)
 	return response, nil
@@ -159,7 +164,7 @@ func (m *Manager) ConfirmInitialize(ctx context.Context, req *api.ConfirmInitial
 			return err
 		}
 		var err error
-		state, err = getState(ctx, tx, true)
+		state, err = getState(ctx, tx, stateExclusive)
 		if err != nil {
 			return err
 		}
@@ -186,7 +191,7 @@ func (m *Manager) ConfirmInitialize(ctx context.Context, req *api.ConfirmInitial
 	if err != nil {
 		return nil, err
 	}
-	m.install(key)
+	m.install(state.id, key)
 	state.initialized = true
 	return m.describe(state), nil
 }
@@ -220,11 +225,12 @@ func (m *Manager) resetShares() {
 	m.expires = time.Time{}
 }
 
-func (m *Manager) install(key []byte) {
+func (m *Manager) install(generation uuid.UUID, key []byte) {
 	m.keyMu.Lock()
 	defer m.keyMu.Unlock()
 	clear(m.key)
 	m.key = slices.Clone(key)
+	m.keyID = generation
 	m.resetShares()
 }
 
@@ -246,7 +252,7 @@ func (m *Manager) Unseal(ctx context.Context, req *api.UnsealRequest) (*api.Syst
 			return err
 		}
 		var err error
-		state, err = getState(ctx, tx, false)
+		state, err = getState(ctx, tx, stateShared)
 		if err != nil {
 			return err
 		}
@@ -258,9 +264,10 @@ func (m *Manager) Unseal(ctx context.Context, req *api.UnsealRequest) (*api.Syst
 		}
 		m.keyMu.Lock()
 		locked = true
-		if len(m.key) != 0 {
+		if m.keyID == state.id && len(m.key) != 0 {
 			return nil
 		}
+		m.clearKey()
 		if m.partial != state.id || time.Now().After(m.expires) {
 			m.resetShares()
 		}
@@ -285,6 +292,7 @@ func (m *Manager) Unseal(ctx context.Context, req *api.UnsealRequest) (*api.Syst
 	}
 	if len(recovered) != 0 {
 		m.key = slices.Clone(recovered)
+		m.keyID = state.id
 		m.resetShares()
 	} else if len(m.key) == 0 {
 		if m.partial == uuid.Nil {
@@ -302,20 +310,26 @@ func (m *Manager) Tick(ctx context.Context) error {
 	if m.partial != uuid.Nil && time.Now().After(m.expires) {
 		m.resetShares()
 	}
-	ready := len(m.key) != 0
+	observedID := m.keyID
 	m.keyMu.Unlock()
-	if m.kms == nil || ready {
-		return nil
-	}
-	state, err := getState(ctx, m.db, false)
-	if err != nil || !state.initialized || state.mode != "kms-v2" {
+	state, err := getState(ctx, m.db, stateUnlocked)
+	if err != nil {
 		return err
+	}
+	m.keyMu.Lock()
+	if m.keyID == observedID && (!state.initialized || state.id != m.keyID) {
+		m.clearKey()
+	}
+	ready := state.id == m.keyID && len(m.key) == seal.KeySize
+	m.keyMu.Unlock()
+	if ready || m.kms == nil || !state.initialized || state.mode != "kms-v2" {
+		return nil
 	}
 	key, err := m.kms.Unwrap(ctx, state.envelope)
 	defer clear(key)
 	if err != nil || !state.validKey(key) {
 		return status.Error(codes.Unavailable, "KMS recovery failed")
 	}
-	m.install(key)
+	m.install(state.id, key)
 	return nil
 }

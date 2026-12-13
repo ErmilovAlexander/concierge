@@ -52,6 +52,14 @@ cnpg:
   storageSize: 10Gi
   storageClass: ""
   imageName: ""
+  backup:
+    objectStore: ""
+    schedule: ""
+  recovery:
+    objectStore: ""
+    serverName: ""
+    targetTime: ""
+    ownerSecret: ""
 metrics:
   enabled: false
   labels: {}

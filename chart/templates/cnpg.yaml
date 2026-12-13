@@ -1,8 +1,14 @@
 {{- if .Values.cnpg.enabled -}}
+{{- $name := include "secret-manager.cnpg" . -}}
+{{- $backup := .Values.cnpg.backup -}}
+{{- $recovery := .Values.cnpg.recovery -}}
+{{- if and $backup.schedule (not $backup.objectStore) -}}
+{{- fail "cnpg.backup.schedule requires cnpg.backup.objectStore" -}}
+{{- end -}}
 apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
 metadata:
-  name: {{ include "secret-manager.cnpg" . }}
+  name: {{ $name }}
 spec:
   instances: {{ .Values.cnpg.instances }}
   enableSuperuserAccess: false
@@ -10,12 +16,57 @@ spec:
   imageName: {{ . | quote }}
   {{- end }}
   bootstrap:
+    {{- if $recovery.objectStore }}
+    recovery:
+      source: restore-source
+      database: manager
+      owner: manager
+      secret:
+        name: {{ required "cnpg.recovery.ownerSecret is required" $recovery.ownerSecret | quote }}
+      {{- with $recovery.targetTime }}
+      recoveryTarget:
+        targetTime: {{ . | quote }}
+      {{- end }}
+    {{- else }}
     initdb:
       database: manager
       owner: manager
+    {{- end }}
+  {{- if $recovery.objectStore }}
+  externalClusters:
+    - name: restore-source
+      plugin:
+        name: barman-cloud.cloudnative-pg.io
+        parameters:
+          barmanObjectName: {{ $recovery.objectStore | quote }}
+          serverName: {{ required "cnpg.recovery.serverName is required" $recovery.serverName | quote }}
+  {{- end }}
+  {{- with $backup.objectStore }}
+  plugins:
+    - name: barman-cloud.cloudnative-pg.io
+      isWALArchiver: true
+      parameters:
+        barmanObjectName: {{ . | quote }}
+  {{- end }}
   storage:
     size: {{ .Values.cnpg.storageSize | quote }}
     {{- with .Values.cnpg.storageClass }}
     storageClass: {{ . | quote }}
     {{- end }}
+{{- with $backup.schedule }}
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: ScheduledBackup
+metadata:
+  name: {{ $name }}
+spec:
+  schedule: {{ . | quote }}
+  immediate: true
+  backupOwnerReference: none
+  cluster:
+    name: {{ $name }}
+  method: plugin
+  pluginConfiguration:
+    name: barman-cloud.cloudnative-pg.io
+{{- end }}
 {{- end }}

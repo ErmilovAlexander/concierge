@@ -83,19 +83,23 @@ func (m *Manager) ListSecrets(ctx context.Context, req *api.ListSecretsRequest) 
 	return reply, err
 }
 
-func getVersion(ctx context.Context, tx pgx.Tx, secretID uuid.UUID, requested uint64) (*api.Version, []byte, []byte, error) {
+func getVersion(ctx context.Context, tx pgx.Tx, secretID uuid.UUID, requested uint64, generation uuid.UUID) (*api.Version, []byte, []byte, error) {
 	var number, original int64
 	var stamp time.Time
 	var encrypted, wrapped []byte
 	var suite string
-	err := tx.QueryRow(ctx, `SELECT version,created_at,coalesce(rolled_back_from,0),ciphertext,wrapped_dek,encryption_suite
+	var keyID uuid.UUID
+	err := tx.QueryRow(ctx, `SELECT version,created_at,coalesce(rolled_back_from,0),ciphertext,wrapped_dek,encryption_suite,kek_id
 		FROM secret_versions WHERE secret_id=$1 AND version=$2`, secretID, int64(requested)).
-		Scan(&number, &stamp, &original, &encrypted, &wrapped, &suite)
+		Scan(&number, &stamp, &original, &encrypted, &wrapped, &suite, &keyID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = status.Error(codes.NotFound, "version not found")
 	}
 	if err != nil {
 		return nil, nil, nil, err
+	}
+	if keyID != generation {
+		return nil, nil, nil, status.Error(codes.FailedPrecondition, "secret version requires a different master key generation")
 	}
 	return &api.Version{Number: uint64(number), CreatedAt: timestamppb.New(stamp), RolledBackFrom: uint64(original), EncryptionSuite: suite},
 		encrypted, wrapped, nil
@@ -125,7 +129,7 @@ func (m *Manager) ReadSecret(ctx context.Context, req *api.ReadSecretRequest) (*
 		if err := m.authorize(ctx, tx, project, api.Role_ROLE_READER); err != nil {
 			return err
 		}
-		return m.withKey(func(key []byte) error {
+		return m.withKey(ctx, tx, func(generation uuid.UUID, key []byte) error {
 			id, current, err := findSecret(ctx, tx, project, req.Name, false)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return status.Error(codes.NotFound, "secret not found")
@@ -138,7 +142,7 @@ func (m *Manager) ReadSecret(ctx context.Context, req *api.ReadSecretRequest) (*
 				requested = current
 			}
 			audit.Version = requested
-			version, encrypted, wrapped, err := getVersion(ctx, tx, id, requested)
+			version, encrypted, wrapped, err := getVersion(ctx, tx, id, requested, generation)
 			if err != nil {
 				return err
 			}
@@ -183,7 +187,7 @@ func (m *Manager) update(ctx context.Context, rawID, name string, value []byte, 
 		if err := m.authorize(ctx, tx, project, api.Role_ROLE_WRITER); err != nil {
 			return err
 		}
-		return m.withKey(func(key []byte) error {
+		return m.withKey(ctx, tx, func(generation uuid.UUID, key []byte) error {
 			// Serialize creation and updates of this name even before the metadata row exists.
 			if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 21))", rawID+"/"+name); err != nil {
 				return err
@@ -211,7 +215,7 @@ func (m *Manager) update(ctx context.Context, rawID, name string, value []byte, 
 			}
 			plain := value
 			if original != 0 {
-				source, encrypted, wrapped, err := getVersion(ctx, tx, id, original)
+				source, encrypted, wrapped, err := getVersion(ctx, tx, id, original, generation)
 				if err != nil {
 					return err
 				}
@@ -227,8 +231,9 @@ func (m *Manager) update(ctx context.Context, rawID, name string, value []byte, 
 				return err
 			}
 			var stamp time.Time
-			err = tx.QueryRow(ctx, `INSERT INTO secret_versions(secret_id,version,ciphertext,wrapped_dek,rolled_back_from,encryption_suite)
-				VALUES($1,$2,$3,$4,nullif($5,0),$6) RETURNING created_at`, id, int64(number), encrypted, wrapped, int64(original), string(m.suite)).Scan(&stamp)
+			err = tx.QueryRow(ctx, `INSERT INTO secret_versions(secret_id,version,ciphertext,wrapped_dek,rolled_back_from,encryption_suite,kek_id)
+				VALUES($1,$2,$3,$4,nullif($5,0),$6,$7) RETURNING created_at`,
+				id, int64(number), encrypted, wrapped, int64(original), string(m.suite), generation).Scan(&stamp)
 			if err != nil {
 				return err
 			}

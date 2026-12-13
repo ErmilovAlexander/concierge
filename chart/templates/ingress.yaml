@@ -19,10 +19,18 @@ spec:
     - host: {{ $host | quote }}
       http:
         paths:
+          {{- range (include "secret-manager.setupPaths" . | fromYamlArray) }}
+          - path: {{ .path }}
+            pathType: {{ .type }}
+            backend:
+              service:
+                name: {{ $name }}-setup
+                port: {name: https}
+          {{- end }}
           - path: /
             pathType: Prefix
             backend:
               service:
-                name: {{ $name }}-setup
+                name: {{ $name }}
                 port: {name: https}
 {{- end }}

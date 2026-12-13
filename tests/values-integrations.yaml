@@ -1,6 +1,21 @@
 replicaCount: 2
 cnpg:
   enabled: true
+  backup:
+    objectStore: manager-backups
+    schedule: "0 0 2 * * *"
+gateway:
+  enabled: true
+  host: manager.example.org
+  parentRef:
+    name: example-gateway
+  backendTLS:
+    hostname: manager-backend.example.org
+    caConfigMap: manager-backend-ca
+ingress:
+  enabled: true
+  host: manager-ingress.example.org
+  tlsSecret: example-ingress-tls
 metrics:
   enabled: true
 encryptionSuite: kuznyechik-mgm

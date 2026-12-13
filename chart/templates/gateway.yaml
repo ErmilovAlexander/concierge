@@ -16,8 +16,17 @@ spec:
       sectionName: {{ . }}
       {{- end }}
   rules:
-    - backendRefs:
+    - matches:
+        {{- range (include "secret-manager.setupPaths" . | fromYamlArray) }}
+        - path:
+            type: {{ ternary "PathPrefix" "Exact" (eq .type "Prefix") }}
+            value: {{ .path | quote }}
+        {{- end }}
+      backendRefs:
         - name: {{ $name }}-setup
+          port: 443
+    - backendRefs:
+        - name: {{ $name }}
           port: 443
 ---
 apiVersion: gateway.networking.k8s.io/v1
@@ -29,6 +38,9 @@ spec:
     - group: ""
       kind: Service
       name: {{ $name }}-setup
+    - group: ""
+      kind: Service
+      name: {{ $name }}
   validation:
     hostname: {{ required "gateway.backendTLS.hostname is required" .Values.gateway.backendTLS.hostname | quote }}
     caCertificateRefs:

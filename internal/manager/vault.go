@@ -10,6 +10,7 @@ import (
 
 	api "example.com/secret-manager/gen/manager/v1"
 	"example.com/secret-manager/internal/seal"
+	"example.com/secret-manager/internal/storage"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"google.golang.org/grpc/codes"
@@ -46,23 +47,20 @@ func (m *Manager) IssueVaultSession(ctx context.Context, role string, jwt []byte
 		if err := m.authorize(ctx, tx, project, api.Role_ROLE_READER); err != nil {
 			return err
 		}
-		var ciphertext, wrapped []byte
-		err := m.withKey(func(key []byte) error {
-			var err error
-			ciphertext, wrapped, err = m.suite.Encrypt(key, jwt, project, session, 1)
+		return m.withKey(ctx, tx, func(generation uuid.UUID, key []byte) error {
+			ciphertext, wrapped, err := m.suite.Encrypt(key, jwt, project, session, 1)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, "DELETE FROM vault_client_tokens WHERE expires_at <= now()"); err != nil {
+				return err
+			}
+			_, err = tx.Exec(ctx, `INSERT INTO vault_client_tokens
+				(id,token_hash,project_id,principal,encryption_suite,encrypted_jwt,wrapped_dek,expires_at,kek_id)
+				VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, session, digest[:], project, actor.Principal,
+				string(m.suite), ciphertext, wrapped, expires, generation)
 			return err
 		})
-		if err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, "DELETE FROM vault_client_tokens WHERE expires_at <= now()"); err != nil {
-			return err
-		}
-		_, err = tx.Exec(ctx, `INSERT INTO vault_client_tokens
-			(id,token_hash,project_id,principal,encryption_suite,encrypted_jwt,wrapped_dek,expires_at)
-			VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, session, digest[:], project, actor.Principal,
-			string(m.suite), ciphertext, wrapped, expires)
-		return err
 	})
 	if err != nil {
 		return VaultSession{}, err
@@ -89,35 +87,40 @@ func (m *Manager) OpenVaultSession(ctx context.Context, token string) (VaultSess
 	if err != nil {
 		return VaultSession{}, err
 	}
-	if !m.Ready() {
-		return VaultSession{}, status.Error(codes.FailedPrecondition, "replica is sealed")
-	}
-	var session VaultSession
-	var id, project uuid.UUID
-	var suite string
-	var ciphertext, wrapped []byte
-	err = m.db.QueryRow(ctx, `SELECT id,project_id,principal,encryption_suite,encrypted_jwt,wrapped_dek,expires_at
-		FROM vault_client_tokens WHERE token_hash=$1 AND expires_at>now()`, digest[:]).
-		Scan(&id, &project, &session.Principal, &suite, &ciphertext, &wrapped, &session.ExpiresAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return VaultSession{}, status.Error(codes.Unauthenticated, "expired or revoked client token")
-	}
+	tx, err := m.db.Begin(ctx)
 	if err != nil {
 		return VaultSession{}, unavailable()
 	}
-	err = m.withKey(func(key []byte) error {
-		var err error
+	defer storage.Rollback(tx)
+	var session VaultSession
+	err = m.withKey(ctx, tx, func(generation uuid.UUID, key []byte) error {
+		var id, project, keyID uuid.UUID
+		var suite string
+		var ciphertext, wrapped []byte
+		err := tx.QueryRow(ctx, `SELECT id,project_id,principal,encryption_suite,encrypted_jwt,wrapped_dek,expires_at,kek_id
+			FROM vault_client_tokens WHERE token_hash=$1 AND expires_at>now()`, digest[:]).
+			Scan(&id, &project, &session.Principal, &suite, &ciphertext, &wrapped, &session.ExpiresAt, &keyID)
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && keyID != generation) {
+			return status.Error(codes.Unauthenticated, "expired or revoked client token")
+		}
+		if err != nil {
+			return unavailable()
+		}
 		session.JWT, err = seal.Suite(suite).Decrypt(key, ciphertext, wrapped, project, id, 1)
 		if err != nil {
 			return status.Error(codes.Internal, "failed to open client session")
 		}
+		session.Accessor, session.Project = id.String(), project.String()
 		return nil
 	})
 	if err != nil {
 		clear(session.JWT)
 		return VaultSession{}, err
 	}
-	session.Accessor, session.Project = id.String(), project.String()
+	if err := tx.Commit(ctx); err != nil {
+		clear(session.JWT)
+		return VaultSession{}, unavailable()
+	}
 	return session, nil
 }
 

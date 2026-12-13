@@ -31,6 +31,47 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - run: make test
       - run: go vet ./...
+      - name: Test PostgreSQL, replica recovery and backup restore
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends postgresql-client-16
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          tls=$(mktemp -d)
+          trap 'docker rm -f concierge-test-db >/dev/null 2>&1 || true; sudo rm -rf "$tls"' EXIT
+          chmod 755 "$tls"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=Concierge-Test-CA \
+            -addext basicConstraints=critical,CA:TRUE -keyout "$tls/ca.key" -out "$tls/ca.crt"
+          openssl req -new -newkey rsa:2048 -nodes -subj /CN=localhost \
+            -keyout "$tls/server.key" -out "$tls/server.csr"
+          printf 'subjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth\n' > "$tls/server.ext"
+          openssl x509 -req -in "$tls/server.csr" -CA "$tls/ca.crt" -CAkey "$tls/ca.key" \
+            -CAcreateserial -days 1 -extfile "$tls/server.ext" -out "$tls/server.crt"
+          sudo chown root:root "$tls/server.key"
+          sudo chmod 640 "$tls/server.key"
+          # The Postgres entrypoint copies the mounted TLS key as root, then drops privileges.
+          docker run --detach --name concierge-test-db --publish 127.0.0.1::5432 \
+            --volume "$tls:/test-tls:ro" --env POSTGRES_HOST_AUTH_METHOD=trust postgres:16-alpine \
+            sh -ec 'mkdir -p /server-tls; cp /test-tls/server.key /test-tls/server.crt /server-tls;
+              chown -R postgres:postgres /server-tls; chmod 600 /server-tls/server.key;
+              exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/server-tls/server.crt -c ssl_key_file=/server-tls/server.key'
+          port=$(docker port concierge-test-db 5432/tcp)
+          port=${port##*:}
+          base="postgres://postgres@127.0.0.1:$port"
+          tls_query="sslmode=verify-full&sslrootcert=$tls/ca.crt"
+          export PGCONNECT_TIMEOUT=2
+          for attempt in {1..30}; do
+            if psql "$base/postgres?$tls_query" -Atc 'SELECT 1' > /dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          psql "$base/postgres?$tls_query" -v ON_ERROR_STOP=1 \
+            -c 'CREATE DATABASE manager_lifecycle' -c 'CREATE DATABASE manager_kms' -c 'CREATE DATABASE manager_restored'
+          MANAGER_TEST_DSN="$base/manager_lifecycle?$tls_query" \
+            MANAGER_KMS_TEST_DSN="$base/manager_kms?$tls_query" \
+            MANAGER_RESTORE_TEST_DSN="$base/manager_restored?$tls_query" \
+            go test -count=1 -v ./internal/manager
       - uses: azure/setup-helm@v4.3.0
         with:
           version: v3.20.2

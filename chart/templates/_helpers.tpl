@@ -19,3 +19,15 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- define "secret-manager.cnpg" -}}
 {{ include "secret-manager.fullname" . }}-db
 {{- end -}}
+{{- define "secret-manager.setupPaths" -}}
+- {path: /, type: Exact}
+- {path: /app.js, type: Exact}
+- {path: /app.css, type: Exact}
+- {path: /auth, type: Prefix}
+- {path: /v1/system, type: Exact}
+- {path: /v1/system/initialize, type: Exact}
+- {path: /v1/system/confirm, type: Exact}
+{{- if eq (int .Values.replicaCount) 1 }}
+- {path: /v1/system/unseal, type: Exact}
+{{- end }}
+{{- end -}}

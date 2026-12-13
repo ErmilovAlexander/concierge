@@ -167,7 +167,7 @@ func serve(ctx context.Context) error {
 		for {
 			failed := m.Tick(ctx) != nil
 			if failed && !lastFailure && ctx.Err() == nil {
-				slog.Warn("automatic key recovery temporarily unavailable")
+				slog.Warn("master key state check or recovery temporarily unavailable")
 			}
 			lastFailure = failed
 			select {
@@ -220,7 +220,7 @@ func serve(ctx context.Context) error {
 	health.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
 		ready, cancel := context.WithTimeout(r.Context(), time.Second)
 		defer cancel()
-		if !m.Ready() || pool.Ping(ready) != nil {
+		if !m.ReadyForData(ready) {
 			http.Error(w, "unavailable", http.StatusServiceUnavailable)
 			return
 		}

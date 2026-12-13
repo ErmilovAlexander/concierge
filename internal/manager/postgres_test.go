@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -188,4 +190,83 @@ func TestPostgresLifecycle(t *testing.T) {
 	if _, err = second.OpenVaultSession(ctx, expiring.Token); status.Code(err) != codes.Unauthenticated {
 		t.Fatalf("expired operator token accepted: %v", err)
 	}
+
+	t.Run("persisted generation", func(t *testing.T) {
+		if _, err := pool.Exec(ctx, "UPDATE secret_versions SET kek_id=gen_random_uuid() WHERE version=3"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := read(second, workload, 0); status.Code(err) != codes.FailedPrecondition {
+			t.Fatalf("foreign envelope generation accepted: %v", err)
+		}
+		if _, err := pool.Exec(ctx, "UPDATE secret_versions SET kek_id=$1::text::uuid WHERE version=3", initialized.SetupId); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, "UPDATE system_state SET setup_id=gen_random_uuid() WHERE singleton"); err != nil {
+			t.Fatal(err)
+		}
+		if second.ReadyForData(ctx) {
+			t.Fatal("replica with stale master key reported ready")
+		}
+		if _, err := read(second, workload, 0); status.Code(err) != codes.FailedPrecondition {
+			t.Fatalf("stale master key read: %v", err)
+		}
+		if _, err := second.WriteSecret(admin, &api.WriteSecretRequest{ProjectId: project.Id, Name: "stale", Value: []byte("blocked")}); status.Code(err) != codes.FailedPrecondition {
+			t.Fatalf("stale master key write: %v", err)
+		}
+		if _, err := second.IssueVaultSession(workload, project.Id, []byte(fixtureJWT)); status.Code(err) != codes.FailedPrecondition {
+			t.Fatalf("stale master key issued Vault session: %v", err)
+		}
+		if err := second.Tick(ctx); err != nil || second.Ready() {
+			t.Fatalf("stale key was not removed from memory: %v", err)
+		}
+		if _, err := pool.Exec(ctx, "UPDATE system_state SET setup_id=$1::text::uuid WHERE singleton", initialized.SetupId); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if t.Failed() {
+		return
+	}
+
+	t.Run("backup and restore", func(t *testing.T) {
+		restoreDSN := os.Getenv("MANAGER_RESTORE_TEST_DSN")
+		if restoreDSN == "" {
+			t.Skip("set MANAGER_RESTORE_TEST_DSN to an empty TLS-enabled test database")
+		}
+		archive := filepath.Join(t.TempDir(), "manager.dump")
+		for _, command := range []*exec.Cmd{
+			exec.CommandContext(ctx, "pg_dump", "--dbname", dsn, "--format=custom", "--file", archive),
+			exec.CommandContext(ctx, "pg_restore", "--dbname", restoreDSN, "--exit-on-error", "--no-owner", archive),
+		} {
+			if err := command.Run(); err != nil {
+				t.Fatalf("%s failed: %v", filepath.Base(command.Path), err)
+			}
+		}
+		restored, err := storage.Open(ctx, restoreDSN)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer restored.Close()
+		if err := storage.Migrate(ctx, restored); err != nil {
+			t.Fatal(err)
+		}
+		instance := New(restored, seal.AES, nil, []string{"test-admin"}, "urn:smoke-test", io.Discard, prometheus.NewRegistry(), nil)
+		defer instance.Close()
+		if _, err := read(instance, workload, 0); status.Code(err) != codes.FailedPrecondition {
+			t.Fatalf("restored archive accessible before unseal: %v", err)
+		}
+		for _, part := range parts[1:] {
+			if _, err := instance.Unseal(admin, &api.UnsealRequest{Share: append([]byte(nil), part...)}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, revision := range []struct {
+			version uint64
+			value   string
+		}{{1, "old-data"}, {2, "new-data"}, {3, "old-data"}} {
+			value, err := read(instance, workload, revision.version)
+			if err != nil || string(value.Value) != revision.value {
+				t.Fatalf("read restored version %d: %v", revision.version, err)
+			}
+		}
+	})
 }

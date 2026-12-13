@@ -34,6 +34,7 @@ erDiagram
         bytea ciphertext
         bytea wrapped_dek
         text encryption_suite
+        uuid kek_id
         bigint rolled_back_from
     }
     PROJECT_GRANTS {
@@ -51,6 +52,7 @@ erDiagram
 
 - **Проекты и окружения.** Уникальная тройка `(name, environment, namespace)` задаёт область доступа. `current_version` защищён от ссылки на отсутствующую версию отложенным внешним ключом. Откат создаёт следующую версию с новым DEK и ссылкой `rolled_back_from`. Клиент может передать `expectedVersion` для защиты от записи поверх параллельного изменения.
 - **Envelope Encryption.** Для каждой версии генерируется случайный DEK длиной 32 байта. DEK шифрует секрет, мастер-ключ защищает DEK. AEAD проверяет назначение операции, UUID проекта и секрета и номер версии. Для записи доступен `ENCRYPTION_SUITE=aes-256-gcm` или `ENCRYPTION_SUITE=kuznyechik-mgm`. По умолчанию используется AES. Для MGM из мастер-ключа выводится отдельный ключ оборачивания через HKDF-SHA-256. Алгоритм чтения берётся из строки версии. Переключение конфигурации действует на новые записи, включая откаты.
+- **Поколение KEK.** Версия секрета и сессия Vault сохраняют ID поколения KEK. Реплика сверяет свой ключ с актуальным поколением в той же транзакции, где использует его. При загрузке снимка с другим поколением реплика исключается из выдачи. Миграция 4 заполняет ID из существующего `setup_id`, сохраняя значение KEK и доли Shamir.
 - **Shamir.** Мастер инициализирует от 2 до 16 частей, показывает их и запрашивает подтверждение кворумом. В БД остаются хеши частей и проверочное значение KEK. При последующем распечатывании части подаются одной реплике. Неполный кворум удаляется из памяти по истечении 10 минут. Инициализация распечатывает первую реплику. Остальным репликам нужен собственный кворум.
 - **Auto-Unseal.** `KMS_SOCKET` задаёт абсолютный путь к локальному сокету плагина Kubernetes KMS v2. При инициализации сервис вызывает `Status`, `Encrypt` и контрольный `Decrypt`. В PostgreSQL остаются обёрнутый KEK, идентификатор ключа KMS и аннотации. При старте каждая реплика повторяет `Decrypt` с сохранёнными метаданными. Настройки HSM или облачного KMS задаются у выбранного плагина. [Спецификация Kubernetes KMS](https://kubernetes.io/docs/tasks/administer-cluster/kms-provider/)
 - **Контракт.** [Proto3](api/manager/v1/manager.proto) задаёт нативный gRPC и привязки REST. [Swagger](gen/secret-manager.swagger.json) и Go stubs сгенерированы через gRPC-Gateway. Полезная нагрузка `bytes` в REST передаётся base64. Адрес gRPC совпадает с HTTPS-портом. CLI может использовать `grpcurl -proto api/manager/v1/manager.proto` с локальным include-путём для Google API или HTTPS REST. Контроллеры используют сгенерированный gRPC-клиент.
@@ -107,17 +109,27 @@ SPA открывает OIDC Authorization Code Flow с PKCE и nonce. Укажи
 make test
 make lint-chart
 make package
-docker build -t secret-manager:0.1.2 .
+docker build -t secret-manager:0.1.3 .
 helm upgrade --install manager ./chart -n security --create-namespace -f values.local.yaml
 ```
 
-Подготовьте `values.local.yaml` на основе [значений чарта](chart/values.yaml). Образ должен быть доступен узлам. В отдельном TLS Secret положите `tls.crt` и `tls.key`. При использовании CSI / ESO сертификат должен покрывать DNS готового сервиса, например `manager-sm.security.svc`. Для браузера сертификат и DNS должны соответствовать `oidc.publicOrigin`. На первом запуске настройте доступ к `manager-sm-setup`. В HA-режиме Shamir направляйте очередные части к одной конкретной реплике. Обычный Service направляет запросы только на готовые реплики.
+Подготовьте `values.local.yaml` на основе [значений чарта](chart/values.yaml). Образ должен быть доступен узлам. В отдельный TLS Secret положите `tls.crt` и `tls.key`. При использовании CSI / ESO сертификат должен покрывать DNS готового сервиса, например `manager-sm.security.svc`. Для браузера сертификат и DNS должны соответствовать `oidc.publicOrigin`.
+
+Ingress и Gateway направляют интерфейс, SSO и операции первого запуска в `manager-sm-setup`. Запросы к данным, включая gRPC, ESO и Vault, поступают в обычный Service с готовыми репликами. При одной реплике браузер может отправлять доли Shamir через публичный маршрут. В HA все доли одного распечатывания отправляйте в конкретный под. Откройте `kubectl -n security port-forward pod/<manager-pod> 18443:8443` и вызовите `POST /v1/system/unseal` с адресом из SAN сертификата, доверенным CA и OIDC-токеном администратора. Повторите операцию для остальных реплик. Публичный `GET /v1/system` описывает реплику, которая ответила на запрос.
 
 Для внешнего доступа включите `ingress.enabled` или `gateway.enabled`. В первом случае укажите IngressClass, DNS-имя, TLS Secret и параметры HTTPS-подключения контроллера к сервису. Во втором случае укажите существующий Gateway или ListenerSet, DNS-имя из сертификата backend-сервиса и ConfigMap с доверенным CA. Чарт создаёт `HTTPRoute` и `BackendTLSPolicy`, которые шифруют трафик между шлюзом и сервисом. [Kubernetes Ingress](https://kubernetes.io/docs/concepts/services-networking/ingress/) · [Gateway API BackendTLSPolicy](https://gateway-api.sigs.k8s.io/reference/api-types/policy/backendtlspolicy/)
 
 Для SSO Штурвала зарегистрируйте [AuthOidcClient](deploy/shturval-oidc.yaml) у провайдера `shturval`. Дождитесь готовности клиента, возьмите issuer из `status.clientInfo.issuerUrl` и используйте Secret из `status.clientSecretRef`. Передайте чарту `oidc.clientID`, `oidc.clientSecretRef`, `oidc.clientSecretKey: client_secret`, `oidc.shturvalCompat: true` и `oidc.publicOrigin` с адресом публикации. Режим требует confidential-клиента и поддержки PKCE S256 со стороны провайдера. Если провайдер использует собственный CA, положите публичный CA в Secret и укажите `oidc.caSecretRef`. Для первоначального доступа укажите точный `sub` администратора в `oidc.adminSubjects`. [Оператор аутентификации Штурвала](https://docs.shturval.tech/ru2/cluster-admin/services/platform-services/cluster-services/shturval-auth/auth-operator/)
 
 Внешняя БД использует Secret с URI и отдельный Secret с CA. Для автоматического создания БД установите CloudNativePG и включите `cnpg.enabled`. VictoriaMetrics Operator подключается через `metrics.enabled`. Для KMS включите `kms.enabled` и укажите контейнер плагина с сокетом в `/var/run/kms`. ServiceMonitor другого оператора не требуется. [CloudNativePG TLS](https://cloudnative-pg.io/docs/devel/certificates/)
+
+### Обновление и резервные копии
+
+Перед обновлением с 0.1.2 сделайте проверенную копию PostgreSQL и остановите старые реплики. Миграция 4 добавляет обязательный столбец для новых версий и сессий, который старый бинарник не заполняет. В режиме Shamir после запуска введите существующий кворум долей и дождитесь готовности подов. Если нужно вернуться к старому бинарнику без потери новых версий, сначала остановите сервер и откатите миграцию 4 штатной командой Goose с SQL-файлом проекта. Проверьте копию перед изменением схемы.
+
+Для WAL и базовых копий CloudNativePG установите CNPG-I Barman Cloud, создайте `ObjectStore` в namespace базы и задайте его имя в `cnpg.backup.objectStore`. Значение `cnpg.backup.schedule` в формате cron с секундами создаёт `ScheduledBackup`. Политику хранения настройте в `ObjectStore`. [Резервное копирование в CloudNativePG](https://cloudnative-pg.io/plugin-barman-cloud/docs/usage/)
+
+Для PITR установите отдельный Helm-релиз с новым кластером PostgreSQL. Укажите исходные `cnpg.recovery.objectStore` и `cnpg.recovery.serverName`, секрет владельца базы в `cnpg.recovery.ownerSecret` и при необходимости `cnpg.recovery.targetTime`. До переключения трафика проверьте доступ к версиям после распечатывания. Храните кворум Shamir или доступ к ключу KMS, соответствующие копии базы. [Восстановление CloudNativePG](https://cloudnative-pg.io/docs/current/recovery/)
 
 ## Сборка релиза
 
@@ -127,6 +139,6 @@ helm upgrade --install manager ./chart -n security --create-namespace -f values.
 
 ## Воспроизведение проверок
 
-`go test ./...` запускает тесты обоих AEAD, контрольный вектор MGM из RFC 9058, проверку TokenReview и адаптера KMS v2. Для проверки с PostgreSQL задайте `MANAGER_TEST_DSN` и `MANAGER_KMS_TEST_DSN` на разные пустые базы с проверяемым TLS и выполните `go test -v ./internal/manager`. Тесты проверяют миграции, Shamir, две реплики, одновременное чтение AES и MGM, изоляцию namespace, версии, откат, атомарность аудита и восстановление KEK при старте со стендовым KMS. [RFC 7801](https://www.rfc-editor.org/rfc/rfc7801) · [RFC 9058](https://www.rfc-editor.org/rfc/rfc9058)
+`go test ./...` запускает тесты обоих AEAD, контрольный вектор MGM из RFC 9058, проверку TokenReview и адаптера KMS v2. Для проверки с PostgreSQL задайте `MANAGER_TEST_DSN` и `MANAGER_KMS_TEST_DSN` на разные пустые базы с проверяемым TLS и выполните `go test -v ./internal/manager`. Тесты проверяют миграции, Shamir, две реплики, отказ при устаревшем поколении KEK, чтение AES и MGM, изоляцию namespace, версии, откат, атомарность аудита и восстановление KEK со стендовым KMS. Дополнительная пустая база `MANAGER_RESTORE_TEST_DSN` включает проверку `pg_dump` и `pg_restore` с чтением AES и MGM после ввода исходных долей. [RFC 7801](https://www.rfc-editor.org/rfc/rfc7801) · [RFC 9058](https://www.rfc-editor.org/rfc/rfc9058)
 
 Для обновления stubs и Swagger после правки Protobuf используйте `make generate` с protoc 33.2. В PATH должны быть `protoc-gen-go` v1.36.11, `protoc-gen-go-grpc` v1.6.0 и генераторы `protoc-gen-grpc-gateway` и `protoc-gen-openapiv2` v2.27.3.
