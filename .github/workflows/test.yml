@@ -34,11 +34,8 @@ jobs:
       - name: Test PostgreSQL, replica recovery and backup restore
         shell: bash
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends postgresql-client-16
-          export PATH="/usr/lib/postgresql/16/bin:$PATH"
           tls=$(mktemp -d)
-          trap 'docker rm -f concierge-test-db >/dev/null 2>&1 || true; sudo rm -rf "$tls"' EXIT
+          trap 'docker rm -f concierge-test-db >/dev/null 2>&1 || true; rm -rf "$tls"' EXIT
           chmod 755 "$tls"
           openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=Concierge-Test-CA \
             -addext basicConstraints=critical,CA:TRUE -keyout "$tls/ca.key" -out "$tls/ca.crt"
@@ -47,8 +44,7 @@ jobs:
           printf 'subjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth\n' > "$tls/server.ext"
           openssl x509 -req -in "$tls/server.csr" -CA "$tls/ca.crt" -CAkey "$tls/ca.key" \
             -CAcreateserial -days 1 -extfile "$tls/server.ext" -out "$tls/server.crt"
-          sudo chown root:root "$tls/server.key"
-          sudo chmod 640 "$tls/server.key"
+          chmod 600 "$tls/server.key"
           # The Postgres entrypoint copies the mounted TLS key as root, then drops privileges.
           docker run --detach --name concierge-test-db --publish 127.0.0.1::5432 \
             --volume "$tls:/test-tls:ro" --env POSTGRES_HOST_AUTH_METHOD=trust postgres:16-alpine \
@@ -57,17 +53,33 @@ jobs:
               exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/server-tls/server.crt -c ssl_key_file=/server-tls/server.key'
           port=$(docker port concierge-test-db 5432/tcp)
           port=${port##*:}
+          [[ "$port" =~ ^[0-9]+$ ]]
           base="postgres://postgres@127.0.0.1:$port"
           tls_query="sslmode=verify-full&sslrootcert=$tls/ca.crt"
-          export PGCONNECT_TIMEOUT=2
           for attempt in {1..30}; do
-            if psql "$base/postgres?$tls_query" -Atc 'SELECT 1' > /dev/null 2>&1; then
+            if docker exec concierge-test-db pg_isready -h 127.0.0.1 -U postgres -q; then
               break
+            fi
+            if [[ "$attempt" == 30 ]]; then
+              docker logs concierge-test-db
+              exit 1
             fi
             sleep 1
           done
-          psql "$base/postgres?$tls_query" -v ON_ERROR_STOP=1 \
+          docker exec concierge-test-db psql -U postgres -v ON_ERROR_STOP=1 \
             -c 'CREATE DATABASE manager_lifecycle' -c 'CREATE DATABASE manager_kms' -c 'CREATE DATABASE manager_restored'
+          # Use tools from the same Postgres image and expose only the test directory.
+          mkdir "$tls/bin"
+          for program in pg_dump pg_restore; do
+            cat > "$tls/bin/$program" <<'SCRIPT'
+          #!/usr/bin/env bash
+          exec docker run --rm --network host --user "$(id -u):$(id -g)" \
+            --volume "$TMPDIR:$TMPDIR" postgres:16-alpine "$(basename "$0")" "$@"
+          SCRIPT
+            chmod +x "$tls/bin/$program"
+          done
+          export TMPDIR="$tls"
+          export PATH="$tls/bin:$PATH"
           MANAGER_TEST_DSN="$base/manager_lifecycle?$tls_query" \
             MANAGER_KMS_TEST_DSN="$base/manager_kms?$tls_query" \
             MANAGER_RESTORE_TEST_DSN="$base/manager_restored?$tls_query" \
