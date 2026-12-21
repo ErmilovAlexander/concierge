@@ -15,9 +15,11 @@ COPY --from=ui /src/web/dist /src/web/dist
 ARG TARGETOS
 ARG TARGETARCH
 RUN CGO_ENABLED=0 GOOS="$TARGETOS" GOARCH="$TARGETARCH" go build -mod=readonly -trimpath -ldflags="-s -w" -o /out/secret-manager ./cmd/secret-manager
+RUN CGO_ENABLED=0 GOOS="$TARGETOS" GOARCH="$TARGETARCH" go build -mod=readonly -trimpath -ldflags="-s -w" -o /out/postgres-rotation ./cmd/postgres-rotation
 
 FROM gcr.io/distroless/static-debian13:nonroot
 COPY --from=build /out/secret-manager /secret-manager
+COPY --from=build /out/postgres-rotation /postgres-rotation
 USER 65532:65532
 EXPOSE 8443 8444 9090
 ENTRYPOINT ["/secret-manager"]

@@ -1,0 +1,73 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: rotation-postgres}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 1Gi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: rotation-postgres}
+spec:
+  selector: {app: rotation-postgres}
+  ports: [{name: postgres, port: 5432}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: rotation-postgres}
+spec:
+  podSelector: {matchLabels: {app: rotation-postgres}}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: {matchLabels: {concierge.example/rotation-client: "true"}}
+      ports: [{protocol: TCP, port: 5432}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: rotation-postgres}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: rotation-postgres}}
+  template:
+    metadata: {labels: {app: rotation-postgres}}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: postgres
+          image: docker.io/library/postgres:17-bookworm
+          command: [sh, -ec]
+          args:
+            - |
+              install -d -m 700 -o postgres -g postgres /tmp/pg-tls
+              install -m 600 -o postgres -g postgres /tls/tls.key /tmp/pg-tls/server.key
+              install -m 644 -o postgres -g postgres /tls/tls.crt /tmp/pg-tls/server.crt
+              set -- postgres -c ssl=on -c ssl_cert_file=/tmp/pg-tls/server.crt
+              exec docker-entrypoint.sh "$@" -c ssl_key_file=/tmp/pg-tls/server.key -c password_encryption=scram-sha-256
+          env:
+            - {name: POSTGRES_DB, value: rotation}
+            - {name: PGDATA, value: /var/lib/postgresql/data/pgdata}
+            - {name: POSTGRES_INITDB_ARGS, value: "--auth-host=scram-sha-256"}
+            - name: POSTGRES_PASSWORD
+              valueFrom: {secretKeyRef: {name: rotation-postgres-bootstrap, key: postgres-password}}
+            - name: ROTATOR_PASSWORD
+              valueFrom: {secretKeyRef: {name: rotation-postgres-bootstrap, key: rotator-password}}
+          startupProbe:
+            exec: {command: [pg_isready, -h, 127.0.0.1, -U, postgres, -d, rotation]}
+            periodSeconds: 2
+            failureThreshold: 40
+          readinessProbe:
+            exec: {command: [pg_isready, -h, 127.0.0.1, -U, postgres, -d, rotation]}
+            periodSeconds: 3
+          resources:
+            requests: {cpu: 100m, memory: 96Mi}
+            limits: {memory: 384Mi}
+          volumeMounts:
+            - {name: database, mountPath: /var/lib/postgresql/data}
+            - {name: tls, mountPath: /tls, readOnly: true}
+            - {name: setup, mountPath: /docker-entrypoint-initdb.d, readOnly: true}
+      volumes:
+        - {name: database, persistentVolumeClaim: {claimName: rotation-postgres}}
+        - {name: tls, secret: {secretName: rotation-postgres-tls}}
+        - {name: setup, configMap: {name: rotation-postgres-init}}

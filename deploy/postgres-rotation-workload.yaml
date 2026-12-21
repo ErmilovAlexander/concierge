@@ -1,0 +1,53 @@
+# Render NAME, MODE, REPLICAS, ACCOUNT and IMAGE from the deployment instructions.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: __NAME__}
+spec:
+  replicas: __REPLICAS__
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: {maxUnavailable: 0, maxSurge: 1}
+  minReadySeconds: 2
+  selector: {matchLabels: {app: __NAME__}}
+  template:
+    metadata: {labels: {app: __NAME__, concierge.example/rotation-client: "true"}}
+    spec:
+      serviceAccountName: __ACCOUNT__
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 20
+      containers:
+        - name: app
+          image: __IMAGE__
+          command: [/postgres-rotation]
+          args: [__MODE__]
+          envFrom: [{configMapRef: {name: rotation-config}}]
+          ports: [{name: http, containerPort: 8080}]
+          readinessProbe:
+            httpGet: {path: /, port: http}
+            periodSeconds: 2
+            timeoutSeconds: 3
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          resources:
+            requests: {cpu: 15m, memory: 24Mi}
+            limits: {memory: 128Mi}
+          volumeMounts:
+            - {name: trust, mountPath: /trust, readOnly: true}
+            - {name: identity, mountPath: /identity, readOnly: true}
+      volumes:
+        - {name: trust, configMap: {name: rotation-ca}}
+        - name: identity
+          projected:
+            sources:
+              - serviceAccountToken: {path: token, audience: secret-manager, expirationSeconds: 3600}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: __NAME__}
+spec:
+  selector: {app: __NAME__}
+  ports: [{name: http, port: 8080, targetPort: http}]
