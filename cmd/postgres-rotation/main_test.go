@@ -57,3 +57,10 @@ func TestConciergeVersionContract(t *testing.T) {
 		t.Fatal("stale expected version accepted")
 	}
 }
+
+func TestRotationRejectsFixedSecret(t *testing.T) {
+	err := rotate(context.Background(), secretStore{name: "fixed-postgres-credentials"}, "stage", 0)
+	if err == nil || err.Error() != "rotation requires the configured rotation secret" {
+		t.Fatalf("unexpected handling of fixed credentials: %v", err)
+	}
+}

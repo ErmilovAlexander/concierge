@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -27,9 +28,12 @@ import (
 )
 
 const (
-	roleA = "concierge_app_a"
-	roleB = "concierge_app_b"
+	roleA          = "concierge_app_a"
+	roleB          = "concierge_app_b"
+	rotationSecret = "rotation-postgres-credentials"
 )
+
+var secretName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
 type credential struct {
 	User     string `json:"username"`
@@ -37,8 +41,8 @@ type credential struct {
 }
 
 type secretStore struct {
-	url, tokenFile string
-	client         *http.Client
+	url, tokenFile, name string
+	client               *http.Client
 }
 
 func newStore() (secretStore, error) {
@@ -53,10 +57,18 @@ func newStore() (secretStore, error) {
 	if err != nil || !roots.AppendCertsFromPEM(ca) {
 		return secretStore{}, errors.New("Concierge CA unavailable")
 	}
+	name := os.Getenv("CONCIERGE_SECRET_NAME")
+	if name == "" {
+		name = rotationSecret
+	}
+	if !secretName.MatchString(name) {
+		return secretStore{}, errors.New("invalid Concierge secret name")
+	}
 	transport := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}}
 	return secretStore{
-		url:       strings.TrimRight(origin.String(), "/") + "/v1/projects/" + url.PathEscape(project) + "/secrets/rotation-postgres-credentials/value",
+		url:       strings.TrimRight(origin.String(), "/") + "/v1/projects/" + url.PathEscape(project) + "/secrets/" + name + "/value",
 		tokenFile: os.Getenv("CONCIERGE_TOKEN_FILE"),
+		name:      name,
 		client: &http.Client{Transport: transport, Timeout: 4 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}, nil
@@ -104,7 +116,7 @@ func (s secretStore) latest(ctx context.Context) (credential, uint64, error) {
 	}
 	defer clear(response.Value)
 	var value credential
-	if json.Unmarshal(response.Value, &value) != nil || (value.User != roleA && value.User != roleB) ||
+	if json.Unmarshal(response.Value, &value) != nil || value.User == "" ||
 		value.Password == "" || response.Version.Number == 0 {
 		return credential{}, 0, errors.New("invalid rotation secret")
 	}
@@ -179,6 +191,9 @@ func canQuery(ctx context.Context, pool *pgxpool.Pool) bool {
 }
 
 func rotate(ctx context.Context, store secretStore, action string, expected uint64) error {
+	if store.name != rotationSecret {
+		return errors.New("rotation requires the configured rotation secret")
+	}
 	dsn, err := os.ReadFile(os.Getenv("ROTATOR_DSN_FILE"))
 	if err != nil {
 		return errors.New("rotator database credential unavailable")
@@ -200,6 +215,9 @@ func rotate(ctx context.Context, store secretStore, action string, expected uint
 	current, version, err := store.latest(ctx)
 	if err != nil {
 		return err
+	}
+	if version != 0 && current.User != roleA && current.User != roleB {
+		return errors.New("rotation secret does not contain a managed login")
 	}
 	next := otherRole(current.User)
 	switch action {
