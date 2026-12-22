@@ -68,8 +68,9 @@ func (m *Manager) ListProjects(ctx context.Context, _ *emptypb.Empty) (*api.List
 	reply := &api.ListProjectsResponse{}
 	err := m.audited(ctx, uuid.Nil, auditData{Action: "project.list"}, func(tx pgx.Tx, _ *auditData) error {
 		rows, err := tx.Query(ctx, `SELECT p.id::text,p.name,p.environment,p.namespace FROM projects p
-			WHERE $1 OR (($2='' OR p.namespace=$2) AND EXISTS
-				(SELECT FROM project_grants g WHERE g.project_id=p.id AND g.principal=$3))
+			WHERE $1 OR (($2='' OR p.namespace=$2) AND (
+				EXISTS (SELECT FROM project_grants g WHERE g.project_id=p.id AND g.principal=$3) OR
+				EXISTS (SELECT FROM path_grants g WHERE g.project_id=p.id AND g.principal=$3)))
 			ORDER BY p.name,p.environment,p.namespace`, m.IsAdmin(actor), actor.Namespace, actor.Principal)
 		if err != nil {
 			return err

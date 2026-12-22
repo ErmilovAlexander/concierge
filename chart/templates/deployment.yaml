@@ -95,6 +95,13 @@ spec:
               value: {{ .Values.namespaceDiscovery.enabled | quote }}
             - name: VAULT_COMPAT_ENABLED
               value: {{ .Values.vaultCompat.enabled | quote }}
+            {{- if .Values.engines.leaseSecret }}
+            - {name: LEASE_DATABASE_DSN_FILE, value: /etc/manager/lease/dsn}
+            {{- end }}
+            {{- if .Values.engines.issuerSecret }}
+            - {name: PKI_CA_CERT, value: /etc/manager/issuer/ca.crt}
+            - {name: PKI_CA_KEY, value: /etc/manager/issuer/ca.key}
+            {{- end }}
             {{- if .Values.kms.enabled }}
             - name: KMS_SOCKET
               value: {{ .Values.kms.socket | quote }}
@@ -127,6 +134,13 @@ spec:
           volumeMounts:
             - {name: tls, mountPath: /etc/manager/tls, readOnly: true}
             - {name: pgca, mountPath: /etc/manager/postgres, readOnly: true}
+            {{- if .Values.engines.leaseSecret }}
+            - {name: lease, mountPath: /etc/manager/lease, readOnly: true}
+            - {name: lease-ca, mountPath: /etc/manager/lease-ca, readOnly: true}
+            {{- end }}
+            {{- if .Values.engines.issuerSecret }}
+            - {name: issuer, mountPath: /etc/manager/issuer, readOnly: true}
+            {{- end }}
             {{- if and .Values.oidc.issuer .Values.oidc.clientSecretRef }}
             - {name: oidc-client, mountPath: /etc/manager/oidc-client, readOnly: true}
             {{- end }}
@@ -150,6 +164,21 @@ spec:
           secret:
             secretName: {{ required "tlsSecret is required" .Values.tlsSecret }}
             defaultMode: 0440
+        {{- if .Values.engines.leaseSecret }}
+        - name: lease
+          secret:
+            secretName: {{ .Values.engines.leaseSecret | quote }}
+            defaultMode: 0440
+        - name: lease-ca
+          secret:
+            secretName: {{ required "engines.leaseCASecret is required with engines.leaseSecret" .Values.engines.leaseCASecret | quote }}
+        {{- end }}
+        {{- if .Values.engines.issuerSecret }}
+        - name: issuer
+          secret:
+            secretName: {{ .Values.engines.issuerSecret | quote }}
+            defaultMode: 0440
+        {{- end }}
         - name: pgca
           secret:
             {{- if .Values.cnpg.enabled }}

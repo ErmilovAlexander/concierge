@@ -1,0 +1,43 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: engines-demo}
+automountServiceAccountToken: false
+---
+apiVersion: batch/v1
+kind: Job
+metadata: {name: engines-demo}
+spec:
+  suspend: true
+  backoffLimit: 0
+  template:
+    metadata:
+      labels: {app: engines-demo, concierge.example/rotation-client: "true"}
+    spec:
+      serviceAccountName: engines-demo
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      containers:
+        - name: demo
+          image: secret-manager:0.1.4
+          command: [/engines-demo]
+          envFrom: [{configMapRef: {name: engines-demo-config}}]
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          resources:
+            requests: {cpu: 25m, memory: 24Mi}
+            limits: {memory: 96Mi}
+          volumeMounts:
+            - {name: trust, mountPath: /trust, readOnly: true}
+            - {name: cert-ca, mountPath: /verify, readOnly: true}
+            - {name: identity, mountPath: /identity, readOnly: true}
+      volumes:
+        - {name: trust, configMap: {name: rotation-ca}}
+        - {name: cert-ca, configMap: {name: engines-demo-client-ca}}
+        - name: identity
+          projected:
+            sources:
+              - serviceAccountToken: {path: token, audience: secret-manager, expirationSeconds: 3600}

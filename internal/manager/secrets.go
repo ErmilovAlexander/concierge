@@ -55,11 +55,26 @@ func (m *Manager) ListSecrets(ctx context.Context, req *api.ListSecretsRequest) 
 	reply := &api.ListSecretsResponse{}
 	page := limit(req.Limit)
 	err = m.audited(ctx, id, auditData{Action: "secret.list"}, func(tx pgx.Tx, _ *auditData) error {
-		if err := m.authorize(ctx, tx, id, api.Role_ROLE_READER); err != nil {
-			return err
+		broad := m.authorize(ctx, tx, id, api.Role_ROLE_READER)
+		if broad != nil && status.Code(broad) != codes.PermissionDenied {
+			return broad
 		}
-		rows, err := tx.Query(ctx, `SELECT name,current_version,updated_at FROM secrets
-			WHERE project_id=$1 AND name>$2 ORDER BY name LIMIT $3`, id, req.AfterName, page+1)
+		actor := Actor(ctx)
+		if broad != nil {
+			var allowed bool
+			err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM projects p JOIN path_grants g ON p.id=g.project_id
+				WHERE p.id=$1 AND ($2='' OR p.namespace=$2) AND g.principal=$3)`, id, actor.Namespace, actor.Principal).Scan(&allowed)
+			if err != nil {
+				return err
+			}
+			if !allowed {
+				return broad
+			}
+		}
+		rows, err := tx.Query(ctx, `SELECT name,current_version,updated_at FROM secrets s
+			WHERE project_id=$1 AND name>$2 AND ($4 OR EXISTS (SELECT FROM path_grants g
+				WHERE g.project_id=s.project_id AND g.principal=$5 AND g.path='kv/' || s.name))
+			ORDER BY name LIMIT $3`, id, req.AfterName, page+1, broad == nil, actor.Principal)
 		if err != nil {
 			return err
 		}
@@ -126,7 +141,7 @@ func (m *Manager) ReadSecret(ctx context.Context, req *api.ReadSecretRequest) (*
 	}
 	reply := &api.SecretValue{}
 	err = m.audited(ctx, project, auditData{Action: "secret.read", Name: req.Name}, func(tx pgx.Tx, audit *auditData) error {
-		if err := m.authorize(ctx, tx, project, api.Role_ROLE_READER); err != nil {
+		if err := m.authorizePath(ctx, tx, project, "kv/"+req.Name, api.Role_ROLE_READER); err != nil {
 			return err
 		}
 		return m.withKey(ctx, tx, func(generation uuid.UUID, key []byte) error {
@@ -184,7 +199,7 @@ func (m *Manager) update(ctx context.Context, rawID, name string, value []byte, 
 	}
 	var reply *api.Version
 	err = m.audited(ctx, project, auditData{Action: action, Name: name}, func(tx pgx.Tx, audit *auditData) error {
-		if err := m.authorize(ctx, tx, project, api.Role_ROLE_WRITER); err != nil {
+		if err := m.authorizePath(ctx, tx, project, "kv/"+name, api.Role_ROLE_WRITER); err != nil {
 			return err
 		}
 		return m.withKey(ctx, tx, func(generation uuid.UUID, key []byte) error {
@@ -257,7 +272,7 @@ func (m *Manager) ListVersions(ctx context.Context, req *api.SecretRef) (*api.Li
 	page := limit(req.Limit)
 	reply := &api.ListVersionsResponse{}
 	err = m.audited(ctx, project, auditData{Action: "secret.versions", Name: req.Name}, func(tx pgx.Tx, _ *auditData) error {
-		if err := m.authorize(ctx, tx, project, api.Role_ROLE_READER); err != nil {
+		if err := m.authorizePath(ctx, tx, project, "kv/"+req.Name, api.Role_ROLE_READER); err != nil {
 			return err
 		}
 		id, _, err := findSecret(ctx, tx, project, req.Name, false)

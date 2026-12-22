@@ -5,7 +5,7 @@ import './style.css';
 const shamir = 'SEAL_MODE_SHAMIR';
 const kms = 'SEAL_MODE_KMS_V2';
 const roles = [['ROLE_READER', 'Чтение'], ['ROLE_WRITER', 'Запись'], ['ROLE_ADMIN', 'Администратор проекта']];
-const tabs = [['secrets', 'Секреты'], ['grants', 'Доступ'], ['audit', 'Аудит']];
+const tabs = [['secrets', 'Секреты'], ['engines', 'Логины и сертификаты'], ['grants', 'Доступ'], ['audit', 'Аудит']];
 const secretURL = (project, name) => '/v1/projects/' + project + '/secrets/' + encodeURIComponent(name);
 const date = value => new Date(value).toLocaleString('ru');
 const toBytes = value => btoa(Array.from(new TextEncoder().encode(value), byte => String.fromCharCode(byte)).join(''));
@@ -203,6 +203,7 @@ function Dashboard({ session, run, pending, namespaceDiscovery }) {
       <nav className="tabs" aria-label="Разделы проекта">{tabs.map(([id, label]) => <button type="button" aria-pressed={tab === id} className={tab === id ? 'current' : ''} key={id}
         onClick={() => setTab(id)}>{label}</button>)}</nav>
       {tab === 'secrets' && <Secrets key={selected} project={selected} {...{ run, pending }} />}
+      {tab === 'engines' && <Engines key={selected} project={selected} {...{ run, pending }} />}
       {tab === 'grants' && <Grants key={selected} project={selected} {...{ run, pending }} />}
       {tab === 'audit' && <Audit key={selected} project={selected} {...{ run, pending }} />}
     </> : <h1>Выберите проект</h1>}</main>
@@ -302,7 +303,93 @@ function Grants({ project, run, pending }) {
       <strong>{grant.principal}</strong><span>{roles.find(([id]) => id === grant.role)?.[1]}</span>
       <Action onClick={() => run(async () => { await call(route + '?principal=' + encodeURIComponent(grant.principal), 'DELETE'); await load(); })}>Отозвать</Action>
     </div>)}</div>
+    <PathGrants project={project} {...{ run, pending }} />
   </section>;
+}
+
+function Engines({ project, run, pending }) {
+  const [capabilities, setCapabilities] = useState(null);
+  const [lease, setLease] = useState(null);
+  const [certificate, setCertificate] = useState(null);
+  const base = '/v1/projects/' + project;
+  const leases = base + '/database/leases';
+  useEffect(() => { run(async () => setCapabilities(await call('/v1/engines'))); }, [project]);
+  return <section><div className="section-head"><h2>Логины и сертификаты</h2></div>
+    <div className="split">
+    <div className="panel">
+      <h3>Временный логин PostgreSQL</h3>
+      {capabilities?.database === false && <p className="muted">Движок PostgreSQL отключён.</p>}
+      {capabilities?.database && <>
+        <form onSubmit={event => {
+          event.preventDefault();
+          const ttlSeconds = Number(new FormData(event.currentTarget).get('ttl'));
+          run(async () => {
+            const next = await call(lease ? leases + '/' + lease.id + '/renew' : leases, 'POST', { ttlSeconds });
+            setLease(lease ? { ...lease, expiresAt: next.expiresAt } : next);
+          });
+        }}>
+          <label>TTL, секунд<input name="ttl" type="number" min="5" max="900" defaultValue="120" required /></label>
+          <Action type="submit" kind="primary" disabled={pending}>{lease ? 'Продлить' : 'Выдать логин'}</Action>
+        </form>
+        {lease && <>
+          <p>Логин <strong>{lease.username}</strong></p>
+          <p>Действует до {date(lease.expiresAt)}</p>
+          {lease.password && <label>Пароль<input readOnly value={lease.password} /></label>}
+          {lease.password && <Action onClick={() => setLease({ ...lease, password: '' })}>Скрыть пароль</Action>}
+          <Action disabled={pending} onClick={() => run(async () => {
+            await call(leases + '/' + lease.id, 'DELETE');
+            setLease(null);
+          })}>Отозвать логин</Action>
+        </>}
+      </>}
+    </div>
+    <div className="panel">
+      <h3>Клиентский сертификат</h3>
+      {capabilities?.pki === false && <p className="muted">Подписывающий CA не настроен.</p>}
+      {capabilities?.pki && <>
+        <form onSubmit={event => {
+          event.preventDefault();
+          const input = new FormData(event.currentTarget);
+          run(async () => setCertificate(await call(base + '/pki/client', 'POST', {
+            csr: input.get('csr'), ttlSeconds: Number(input.get('ttl')),
+          })));
+        }}>
+          <label>Запрос на сертификат (PEM)<textarea name="csr" spellCheck="false" required /></label>
+          <label>TTL, секунд<input name="ttl" type="number" min="60" max="3600" defaultValue="600" required /></label>
+          <Action type="submit" kind="primary" disabled={pending}>Подписать запрос</Action>
+        </form>
+        {certificate && <>
+          <p>Действует до {date(certificate.expiresAt)}</p>
+          <label>Сертификат<textarea readOnly value={certificate.certificate} /></label>
+          <label>Цепочка CA<textarea readOnly value={certificate.ca} /></label>
+        </>}
+      </>}
+    </div></div>
+  </section>;
+}
+
+function PathGrants({ project, run, pending }) {
+  const [grants, setGrants] = useState([]);
+  const route = '/v1/projects/' + project + '/path-grants';
+  const load = async () => setGrants(await call(route));
+  useEffect(() => { run(load); }, [project]);
+  return <div className="panel">
+    <h3>Права на отдельные пути</h3>
+    <form onSubmit={event => {
+      event.preventDefault();
+      const grant = Object.fromEntries(new FormData(event.currentTarget));
+      run(async () => { await call(route, 'PUT', grant); await load(); });
+    }}>
+      <label>Идентификатор<input name="principal" placeholder="k8s:namespace:account" required /></label>
+      <label>Точный путь<input name="path" placeholder="kv/test-password" required /></label>
+      <label>Роль<select name="role">{roles.slice(0, 2).map(([id, label]) => <option value={id} key={id}>{label}</option>)}</select></label>
+      <Action type="submit" kind="primary" disabled={pending}>Назначить</Action>
+    </form>
+    {grants.map(grant => <div className="wide-row" key={grant.principal + ' ' + grant.path}>
+      <strong>{grant.path}</strong><span>{grant.principal} · {roles.find(([id]) => id === grant.role)?.[1]}</span>
+      <Action disabled={pending} onClick={() => run(async () => { await call(route, 'DELETE', grant); await load(); })}>Отозвать</Action>
+    </div>)}
+  </div>;
 }
 
 function Audit({ project, run, pending }) {

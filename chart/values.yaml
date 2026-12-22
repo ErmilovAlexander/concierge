@@ -41,6 +41,12 @@ namespaceDiscovery:
   enabled: true
 vaultCompat:
   enabled: false
+engines:
+  # With key dsn pointing to a dedicated TLS-enabled PostgreSQL database.
+  leaseSecret: ""
+  leaseCASecret: ""
+  # Separate client certificate CA with keys ca.crt and ca.key.
+  issuerSecret: ""
 database:
   secretName: secret-manager-postgres
   secretKey: uri

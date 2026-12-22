@@ -206,6 +206,10 @@ func (m *Manager) audited(ctx context.Context, project uuid.UUID, audit auditDat
 func unavailable() error { return status.Error(codes.Unavailable, "storage or audit unavailable") }
 
 func (m *Manager) authorize(ctx context.Context, tx pgx.Tx, project uuid.UUID, role api.Role) error {
+	return m.authorizePath(ctx, tx, project, "", role)
+}
+
+func (m *Manager) authorizePath(ctx context.Context, tx pgx.Tx, project uuid.UUID, path string, role api.Role) error {
 	actor := Actor(ctx)
 	if actor.Principal == "" {
 		return status.Error(codes.Unauthenticated, "credential required")
@@ -230,10 +234,23 @@ func (m *Manager) authorize(ctx context.Context, tx pgx.Tx, project uuid.UUID, r
 	var granted int16
 	err = tx.QueryRow(ctx, "SELECT role FROM project_grants WHERE project_id=$1 AND principal=$2 FOR SHARE",
 		project, actor.Principal).Scan(&granted)
-	if errors.Is(err, pgx.ErrNoRows) || (err == nil && granted < int16(role)) {
-		return status.Error(codes.PermissionDenied, "project access denied")
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
 	}
-	return err
+	if granted >= int16(role) && (path == "" || strings.HasPrefix(path, "kv/") || granted == int16(api.Role_ROLE_ADMIN)) {
+		return nil
+	}
+	if path != "" {
+		err = tx.QueryRow(ctx, "SELECT role FROM path_grants WHERE project_id=$1 AND principal=$2 AND path=$3 FOR SHARE",
+			project, actor.Principal, path).Scan(&granted)
+		if err == nil && granted >= int16(role) {
+			return nil
+		}
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+	}
+	return status.Error(codes.PermissionDenied, "project access denied")
 }
 
 func ValidPrincipal(p string) bool {

@@ -126,6 +126,22 @@ func TestPostgresLifecycle(t *testing.T) {
 			t.Fatal("plaintext in audit")
 		}
 	}
+	scoped := WithIdentity(ctx, Identity{Principal: "k8s:team:scoped", Namespace: "team"})
+	if err := first.ChangePathGrant(admin, project.Id, PathGrant{Principal: Actor(scoped).Principal, Path: "kv/password", Role: "ROLE_READER"}, false); err != nil {
+		t.Fatal(err)
+	}
+	if value, err := read(second, scoped, 1); err != nil || string(value.Value) != "old-data" {
+		t.Fatalf("scoped client cannot read allowed path: %v", err)
+	}
+	if _, err := second.ReadSecret(scoped, &api.ReadSecretRequest{ProjectId: project.Id, Name: "private"}); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("scoped client received another path: %v", err)
+	}
+	if result, err := second.ListSecrets(scoped, &api.ListSecretsRequest{ProjectId: project.Id}); err != nil || len(result.Secrets) != 1 {
+		t.Fatalf("scoped listing: %v", err)
+	}
+	if err := first.UseEngine(scoped, project.Id, DatabasePath, "test.database", func(context.Context) error { return nil }); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("static permission authorized database engine: %v", err)
+	}
 	// Force audit insertion to fail and check that the secret update rolls back.
 	if _, err := pool.Exec(ctx, "ALTER TABLE audit_logs ADD CONSTRAINT block_write CHECK (action <> 'secret.write') NOT VALID"); err != nil {
 		t.Fatal(err)

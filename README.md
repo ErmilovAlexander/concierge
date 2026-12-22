@@ -117,7 +117,7 @@ SPA открывает OIDC Authorization Code Flow с PKCE и nonce. Укажи
 make test
 make lint-chart
 make package
-docker build -t secret-manager:0.1.3 .
+docker build -t secret-manager:0.1.4 .
 helm upgrade --install manager ./chart -n security --create-namespace -f values.local.yaml
 ```
 
@@ -138,6 +138,18 @@ Ingress и Gateway направляют интерфейс, SSO и операц�
 Для WAL и базовых копий CloudNativePG установите CNPG-I Barman Cloud, создайте `ObjectStore` в namespace базы и задайте его имя в `cnpg.backup.objectStore`. Значение `cnpg.backup.schedule` в формате cron с секундами создаёт `ScheduledBackup`. Политику хранения настройте в `ObjectStore`. [Резервное копирование в CloudNativePG](https://cloudnative-pg.io/plugin-barman-cloud/docs/usage/)
 
 Для PITR установите отдельный Helm-релиз с новым кластером PostgreSQL. Укажите исходные `cnpg.recovery.objectStore` и `cnpg.recovery.serverName`, секрет владельца базы в `cnpg.recovery.ownerSecret` и при необходимости `cnpg.recovery.targetTime`. До переключения трафика проверьте доступ к версиям после распечатывания. Храните кворум Shamir или доступ к ключу KMS, соответствующие копии базы. [Восстановление CloudNativePG](https://cloudnative-pg.io/docs/current/recovery/)
+
+## Точные пути, временные логины и клиентские сертификаты
+
+В разделе **Доступ** администратор проекта может назначить точное правило `kv/<имя>` для чтения или записи. Действующие роли на весь проект продолжают давать доступ ко всем его статическим секретам. Для ограничения конкретного ServiceAccount оставьте ему только правила на нужные пути. Разрешение на `database/readonly` и `pki/client` задаётся отдельно. Администраторы проекта могут использовать оба движка.
+
+Движки доступны через вкладку **Логины и сертификаты** и через аутентифицированные REST-маршруты под `/v1/projects/<UUID>`. `POST /database/leases` с `ttlSeconds` выдаёт отдельный логин и пароль. `POST /database/leases/<id>/renew` возвращает новый срок, а `DELETE /database/leases/<id>` отключает вход. TTL от 5 до 900 секунд, максимальная суммарная жизнь час. Пароль выдаётся при создании. PostgreSQL запрещает новые подключения после истечения срока. Фоновая очистка закрывает оставшиеся сессии и удаляет роль. Для подготовки отдельной целевой базы с группой `concierge_reader` и клиентом `concierge_lease` используйте [SQL движка](deploy/postgres-leases.sql). Укажите Secrets в `engines.leaseSecret` и `engines.leaseCASecret`; TLS DSN должен ссылаться на `sslrootcert=/etc/manager/lease-ca/ca.crt`.
+
+`POST /pki/client` принимает `csr` в PEM и `ttlSeconds` от 60 до 3600. Приватный ключ остаётся у клиента. Сертификат пригоден для клиентского TLS, а идентификатор в SAN вычисляется из проекта и аутентифицированного субъекта. Укажите выделенный CA через `engines.issuerSecret`. Истечение срока ограничивает жизнь сертификата. CRL, OCSP и серверные профили пока отсутствуют.
+
+Динамические движки используют REST Concierge. Адаптер Vault Secrets Operator обслуживает статические KV-запросы.
+
+Для [демонстрационного Job](deploy/engines-demo.yaml) создайте в тестовом проекте секреты `demo-visible` и `demo-private`. ServiceAccount `engines-demo` назначьте правила чтения только на `kv/demo-visible`, `database/readonly` и `pki/client`. Заполните ConfigMap `engines-demo-config` переменными `CONCIERGE_URL`, `CONCIERGE_CA=/trust/ca.crt`, `CONCIERGE_TOKEN_FILE=/identity/token`, `CERTIFICATE_CA=/verify/ca.crt`, `PROJECT_ID` и TLS-адресом тестовой БД в `APP_DATABASE_URL`. Публичный сертификат CA продублируйте в ConfigMap `engines-demo-client-ca`. После снятия паузы Job проверяет чтение и отказ по разным путям, подключение к таблице `rotation_probe`, продление и отзыв логина и цепочку клиентского сертификата. Результат доступен через `kubectl logs job/engines-demo`.
 
 ## Сборка релиза
 

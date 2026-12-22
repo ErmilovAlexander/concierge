@@ -180,7 +180,27 @@ func serve(ctx context.Context) error {
 	defer func() { cancel(); <-tickDone }()
 
 	errs := make(chan error, 3)
-	public, rpc, err := endpoint(ctx, m, identities, false, vaultCompat)
+	var engines provider.Engines
+	if path := os.Getenv("LEASE_DATABASE_DSN_FILE"); path != "" {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return errors.New("lease database configuration unavailable")
+		}
+		engines.Database, err = provider.OpenLeaseDatabase(ctx, strings.TrimSpace(string(raw)))
+		clear(raw)
+		if err != nil {
+			return err
+		}
+		defer engines.Database.Close()
+		go engines.Sweep(ctx)
+	}
+	if cert, key := os.Getenv("PKI_CA_CERT"), os.Getenv("PKI_CA_KEY"); cert != "" || key != "" {
+		engines.Issuer, err = provider.LoadIssuer(cert, key)
+		if err != nil {
+			return err
+		}
+	}
+	public, rpc, err := endpoint(ctx, m, identities, engines, false, vaultCompat)
 	if err != nil {
 		return err
 	}
@@ -203,7 +223,7 @@ func serve(ctx context.Context) error {
 			return err
 		}
 		defer source.Close()
-		spiffeServer, spiffeRPC, err := endpoint(ctx, m, identities, true, false)
+		spiffeServer, spiffeRPC, err := endpoint(ctx, m, identities, engines, true, false)
 		if err != nil {
 			return err
 		}
@@ -242,7 +262,7 @@ func serve(ctx context.Context) error {
 	return err
 }
 
-func endpoint(ctx context.Context, service *manager.Manager, identities *auth.Auth, spiffe, vaultCompat bool) (*http.Server, *grpc.Server, error) {
+func endpoint(ctx context.Context, service *manager.Manager, identities *auth.Auth, engines provider.Engines, spiffe, vaultCompat bool) (*http.Server, *grpc.Server, error) {
 	rpc := grpc.NewServer(grpc.UnaryInterceptor(identities.Interceptor(spiffe)), grpc.MaxRecvMsgSize(1<<20),
 		grpc.MaxSendMsgSize(8<<20))
 	api.RegisterManagerServer(rpc, service)
@@ -255,6 +275,7 @@ func endpoint(ctx context.Context, service *manager.Manager, identities *auth.Au
 	}
 	mux := http.NewServeMux()
 	mux.Handle("/v1/", identities.HTTP(gateway, spiffe))
+	engines.Routes(mux, service, func(handler http.Handler) http.Handler { return identities.HTTP(handler, spiffe) })
 	mux.Handle("/eso/", identities.HTTP(provider.ESO(service), spiffe))
 	if vaultCompat {
 		provider.Vault(mux, service, identities.Kube.ReviewToken)
