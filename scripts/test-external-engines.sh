@@ -15,7 +15,7 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=Concierge-Engine-Tes
   -addext basicConstraints=critical,CA:TRUE -keyout "$fixture/ca.key" -out "$fixture/ca.crt"
 openssl req -new -newkey rsa:2048 -nodes -subj /CN=localhost \
   -keyout "$fixture/server.key" -out "$fixture/server.csr"
-printf 'subjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth\n' > "$fixture/server.ext"
+printf 'subjectAltName=DNS:localhost,IP:127.0.0.1\nextendedKeyUsage=serverAuth\n' > "$fixture/server.ext"
 openssl x509 -req -in "$fixture/server.csr" -CA "$fixture/ca.crt" -CAkey "$fixture/ca.key" \
   -CAcreateserial -days 1 -extfile "$fixture/server.ext" -out "$fixture/server.crt"
 
@@ -42,14 +42,19 @@ overlay dds
 dds-min-ttl 1s
 dds-default-ttl 2m
 CONF
-/usr/sbin/slapd -f "$fixture/slapd.conf" -h 'ldaps://127.0.0.1:1636/' -d 0 > "$fixture/slapd.log" 2>&1 &
+/usr/sbin/slaptest -u -f "$fixture/slapd.conf"
+/usr/sbin/slapd -f "$fixture/slapd.conf" -h 'ldaps://127.0.0.1:1636/' -d 256 > "$fixture/slapd.log" 2>&1 &
 ldap_pid=$!
 export LDAPTLS_CACERT="$fixture/ca.crt"
 for attempt in {1..15}; do
   if ldapwhoami -x -H ldaps://127.0.0.1:1636 -D 'cn=fixture,dc=example,dc=invalid' -w fixture-local-directory-root >/dev/null 2>&1; then
     break
   fi
-  if [[ "$attempt" == 15 ]]; then cat "$fixture/slapd.log"; exit 1; fi
+  if [[ "$attempt" == 15 ]]; then
+    ldapwhoami -x -H ldaps://127.0.0.1:1636 -D 'cn=fixture,dc=example,dc=invalid' -w fixture-local-directory-root || true
+    cat "$fixture/slapd.log"
+    exit 1
+  fi
   sleep 1
 done
 ldapadd -x -H ldaps://127.0.0.1:1636 -D 'cn=fixture,dc=example,dc=invalid' -w fixture-local-directory-root <<'LDIF'
