@@ -33,6 +33,14 @@ oidc:
   caSecretKey: ca.crt
   shturvalCompat: false
   adminSubjects: []
+  groupsClaim: ""
+  groupsScope: ""
+admission:
+  allowedCIDRs: []
+  trustedProxies: []
+  ratePerIP: 0
+  ratePerIdentity: 0
+  burst: 20
 encryptionSuite: aes-256-gcm
 tokenReview:
   enabled: true
@@ -64,6 +72,8 @@ auditExport:
   # Optional Secrets with keys ca.crt and token, respectively.
   caSecret: ""
   bearerSecret: ""
+  # Optional ConfigMap containing policy.json.
+  policyConfigMap: ""
 database:
   secretName: secret-manager-postgres
   secretKey: uri

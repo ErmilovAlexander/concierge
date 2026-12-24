@@ -23,7 +23,7 @@ func TestBrowserSessionCookie(t *testing.T) {
 	if cookie == "" || cookie == other {
 		t.Fatal("expected distinct authenticated cookies")
 	}
-	if got, err := decodeBrowserSession(keys, cookie); err != nil || got != who {
+	if got, err := decodeBrowserSession(keys, cookie); err != nil || got.Principal != who.Principal || len(got.Groups) != 0 {
 		t.Fatalf("cookie round trip failed: %v", err)
 	}
 	wrongKeys, err := newSessionCipher(secret, "different-issuer/client")
@@ -50,5 +50,19 @@ func TestBrowserSessionCookie(t *testing.T) {
 	}
 	if got := encodeBrowserSession(keys, manager.Identity{Principal: "k8s:team:app", Namespace: "team"}, expires); got != "" {
 		t.Fatal("issued an OIDC cookie for a Kubernetes credential")
+	}
+}
+
+func TestBrowserSessionGroupMembership(t *testing.T) {
+	keys, err := newSessionCipher("fixture-client-secret", "issuer/client")
+	if err != nil {
+		t.Fatal(err)
+	}
+	group, _ := manager.GroupPrincipal("Release Engineering")
+	who := manager.Identity{Principal: "oidc:engineer", Groups: []string{group}}
+	cookie := encodeBrowserSession(keys, who, time.Now().Add(time.Hour))
+	got, err := decodeBrowserSession(keys, cookie)
+	if err != nil || got.Principal != who.Principal || len(got.Groups) != 1 || got.Groups[0] != group {
+		t.Fatalf("group cookie round trip: %+v / %v", got, err)
 	}
 }

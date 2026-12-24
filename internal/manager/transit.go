@@ -38,6 +38,11 @@ func (m *Manager) TransitKey(ctx context.Context, rawID, name, operation string)
 		if err := m.authorize(ctx, tx, project, api.Role_ROLE_ADMIN); err != nil {
 			return err
 		}
+		if operation == "create" || operation == "rotate" {
+			if err := ensureActiveProject(ctx, tx, project); err != nil {
+				return err
+			}
+		}
 		return m.withKey(ctx, tx, func(generation uuid.UUID, master []byte) error {
 			if operation == "create" {
 				id := uuid.New()

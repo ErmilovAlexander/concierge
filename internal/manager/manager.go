@@ -23,6 +23,7 @@ import (
 type Identity struct {
 	Principal string
 	Namespace string
+	Groups    []string
 }
 
 type identityKey struct{}
@@ -50,6 +51,11 @@ type Manager struct {
 	admins           map[string]bool
 	source           string
 	auditDestination string
+	auditPolicy      AuditExportPolicy
+	securityMu       sync.Mutex
+	securityWindow   time.Time
+	securityAttempts int
+	securityAudit    *prometheus.CounterVec
 	output           io.Writer
 	logMu            sync.Mutex
 	ops              *prometheus.CounterVec
@@ -73,6 +79,10 @@ func New(db *pgxpool.Pool, suite seal.Suite, kms seal.KMS, adminSubjects []strin
 		Help: "Audited operations by action and result.",
 	}, []string{"action", "outcome"})
 	registry.MustRegister(m.ops)
+	m.securityAudit = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "secret_manager_security_rejections_total", Help: "Rejected authentication or ingress requests by security channel and audit result.",
+	}, []string{"channel", "audit"})
+	registry.MustRegister(m.securityAudit)
 	return m
 }
 
@@ -80,6 +90,8 @@ func (m *Manager) IsAdmin(actor Identity) bool { return m.admins[actor.Principal
 
 // SetAuditDestination is called once before the servers start handling requests.
 func (m *Manager) SetAuditDestination(destination string) { m.auditDestination = destination }
+
+func (m *Manager) SetAuditExportPolicy(policy AuditExportPolicy) { m.auditPolicy = policy }
 
 func (m *Manager) admin(ctx context.Context) error {
 	if !m.IsAdmin(Actor(ctx)) {
@@ -190,8 +202,9 @@ func (m *Manager) audited(ctx context.Context, project uuid.UUID, audit auditDat
 	}
 	id := uuid.New()
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	event, err := json.Marshal(cloudEvent{"1.0", id.String(), m.source, "io.secretmanager." + audit.Action,
-		now, "application/json", audit})
+	envelope := cloudEvent{"1.0", id.String(), m.source, "io.secretmanager." + audit.Action,
+		now, "application/json", audit}
+	event, err := json.Marshal(envelope)
 	if err != nil {
 		return status.Error(codes.Internal, "encode audit event")
 	}
@@ -200,8 +213,16 @@ func (m *Manager) audited(ctx context.Context, project uuid.UUID, audit auditDat
 	if err != nil {
 		return unavailable()
 	}
-	if m.auditDestination != "" {
-		if _, err := tx.Exec(ctx, `INSERT INTO audit_outbox (id,destination,event) VALUES ($1,$2,$3)`, id, m.auditDestination, event); err != nil {
+	if m.auditDestination != "" && m.auditPolicy.selected(audit) {
+		payload := event
+		if m.auditPolicy.Detail == "minimal" {
+			envelope.Data.Principal, envelope.Data.Name, envelope.Data.Version = "", "", 0
+			payload, err = json.Marshal(envelope)
+			if err != nil {
+				return status.Error(codes.Internal, "encode audit export event")
+			}
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO audit_outbox (id,destination,event) VALUES ($1,$2,$3)`, id, m.auditDestination, payload); err != nil {
 			return unavailable()
 		}
 	}
@@ -222,6 +243,10 @@ func (m *Manager) authorize(ctx context.Context, tx pgx.Tx, project uuid.UUID, r
 }
 
 func (m *Manager) authorizePath(ctx context.Context, tx pgx.Tx, project uuid.UUID, path string, role api.Role) error {
+	return m.authorizeProject(ctx, tx, project, path, role, path != "")
+}
+
+func (m *Manager) authorizeProject(ctx context.Context, tx pgx.Tx, project uuid.UUID, path string, role api.Role, active bool) error {
 	actor := Actor(ctx)
 	if actor.Principal == "" {
 		return status.Error(codes.Unauthenticated, "credential required")
@@ -238,24 +263,34 @@ func (m *Manager) authorizePath(ctx context.Context, tx pgx.Tx, project uuid.UUI
 		return err
 	}
 	if m.IsAdmin(actor) {
+		if active {
+			return ensureActiveProject(ctx, tx, project)
+		}
 		return nil
 	}
 	if actor.Namespace != "" && actor.Namespace != namespace {
 		return status.Error(codes.PermissionDenied, "project access denied")
 	}
+	principals := actor.principals()
 	var granted int16
-	err = tx.QueryRow(ctx, "SELECT role FROM project_grants WHERE project_id=$1 AND principal=$2 FOR SHARE",
-		project, actor.Principal).Scan(&granted)
+	err = tx.QueryRow(ctx, `SELECT role FROM project_grants WHERE project_id=$1 AND principal=ANY($2::text[])
+		ORDER BY role DESC LIMIT 1 FOR SHARE`, project, principals).Scan(&granted)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
 	if granted >= int16(role) && (path == "" || strings.HasPrefix(path, "kv/") || granted == int16(api.Role_ROLE_ADMIN)) {
+		if active {
+			return ensureActiveProject(ctx, tx, project)
+		}
 		return nil
 	}
 	if path != "" {
-		err = tx.QueryRow(ctx, "SELECT role FROM path_grants WHERE project_id=$1 AND principal=$2 AND path=$3 FOR SHARE",
-			project, actor.Principal, path).Scan(&granted)
+		err = tx.QueryRow(ctx, `SELECT role FROM path_grants WHERE project_id=$1 AND principal=ANY($2::text[]) AND path=$3
+			ORDER BY role DESC LIMIT 1 FOR SHARE`, project, principals, path).Scan(&granted)
 		if err == nil && granted >= int16(role) {
+			if active {
+				return ensureActiveProject(ctx, tx, project)
+			}
 			return nil
 		}
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -274,5 +309,5 @@ func ValidPrincipal(p string) bool {
 			return true
 		}
 	}
-	return false
+	return validGroupPrincipal(p)
 }

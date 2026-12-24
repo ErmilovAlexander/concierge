@@ -20,25 +20,26 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	Manager_Status_FullMethodName            = "/manager.v1.Manager/Status"
-	Manager_Initialize_FullMethodName        = "/manager.v1.Manager/Initialize"
-	Manager_ConfirmInitialize_FullMethodName = "/manager.v1.Manager/ConfirmInitialize"
-	Manager_Unseal_FullMethodName            = "/manager.v1.Manager/Unseal"
-	Manager_CreateProject_FullMethodName     = "/manager.v1.Manager/CreateProject"
-	Manager_ListProjects_FullMethodName      = "/manager.v1.Manager/ListProjects"
-	Manager_ListNamespaces_FullMethodName    = "/manager.v1.Manager/ListNamespaces"
-	Manager_ListSecrets_FullMethodName       = "/manager.v1.Manager/ListSecrets"
-	Manager_ReadSecret_FullMethodName        = "/manager.v1.Manager/ReadSecret"
-	Manager_WriteSecret_FullMethodName       = "/manager.v1.Manager/WriteSecret"
-	Manager_ListVersions_FullMethodName      = "/manager.v1.Manager/ListVersions"
-	Manager_Rollback_FullMethodName          = "/manager.v1.Manager/Rollback"
-	Manager_DeleteVersion_FullMethodName     = "/manager.v1.Manager/DeleteVersion"
-	Manager_RestoreVersion_FullMethodName    = "/manager.v1.Manager/RestoreVersion"
-	Manager_DestroyVersion_FullMethodName    = "/manager.v1.Manager/DestroyVersion"
-	Manager_ListGrants_FullMethodName        = "/manager.v1.Manager/ListGrants"
-	Manager_SetGrant_FullMethodName          = "/manager.v1.Manager/SetGrant"
-	Manager_DeleteGrant_FullMethodName       = "/manager.v1.Manager/DeleteGrant"
-	Manager_SearchAudit_FullMethodName       = "/manager.v1.Manager/SearchAudit"
+	Manager_Status_FullMethodName               = "/manager.v1.Manager/Status"
+	Manager_Initialize_FullMethodName           = "/manager.v1.Manager/Initialize"
+	Manager_ConfirmInitialize_FullMethodName    = "/manager.v1.Manager/ConfirmInitialize"
+	Manager_Unseal_FullMethodName               = "/manager.v1.Manager/Unseal"
+	Manager_CreateProject_FullMethodName        = "/manager.v1.Manager/CreateProject"
+	Manager_ListProjects_FullMethodName         = "/manager.v1.Manager/ListProjects"
+	Manager_SetProjectSuspension_FullMethodName = "/manager.v1.Manager/SetProjectSuspension"
+	Manager_ListNamespaces_FullMethodName       = "/manager.v1.Manager/ListNamespaces"
+	Manager_ListSecrets_FullMethodName          = "/manager.v1.Manager/ListSecrets"
+	Manager_ReadSecret_FullMethodName           = "/manager.v1.Manager/ReadSecret"
+	Manager_WriteSecret_FullMethodName          = "/manager.v1.Manager/WriteSecret"
+	Manager_ListVersions_FullMethodName         = "/manager.v1.Manager/ListVersions"
+	Manager_Rollback_FullMethodName             = "/manager.v1.Manager/Rollback"
+	Manager_DeleteVersion_FullMethodName        = "/manager.v1.Manager/DeleteVersion"
+	Manager_RestoreVersion_FullMethodName       = "/manager.v1.Manager/RestoreVersion"
+	Manager_DestroyVersion_FullMethodName       = "/manager.v1.Manager/DestroyVersion"
+	Manager_ListGrants_FullMethodName           = "/manager.v1.Manager/ListGrants"
+	Manager_SetGrant_FullMethodName             = "/manager.v1.Manager/SetGrant"
+	Manager_DeleteGrant_FullMethodName          = "/manager.v1.Manager/DeleteGrant"
+	Manager_SearchAudit_FullMethodName          = "/manager.v1.Manager/SearchAudit"
 )
 
 // ManagerClient is the client API for Manager service.
@@ -51,6 +52,7 @@ type ManagerClient interface {
 	Unseal(ctx context.Context, in *UnsealRequest, opts ...grpc.CallOption) (*SystemStatus, error)
 	CreateProject(ctx context.Context, in *CreateProjectRequest, opts ...grpc.CallOption) (*Project, error)
 	ListProjects(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*ListProjectsResponse, error)
+	SetProjectSuspension(ctx context.Context, in *SetProjectSuspensionRequest, opts ...grpc.CallOption) (*Project, error)
 	ListNamespaces(ctx context.Context, in *ListNamespacesRequest, opts ...grpc.CallOption) (*ListNamespacesResponse, error)
 	ListSecrets(ctx context.Context, in *ListSecretsRequest, opts ...grpc.CallOption) (*ListSecretsResponse, error)
 	ReadSecret(ctx context.Context, in *ReadSecretRequest, opts ...grpc.CallOption) (*SecretValue, error)
@@ -128,6 +130,16 @@ func (c *managerClient) ListProjects(ctx context.Context, in *emptypb.Empty, opt
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ListProjectsResponse)
 	err := c.cc.Invoke(ctx, Manager_ListProjects_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *managerClient) SetProjectSuspension(ctx context.Context, in *SetProjectSuspensionRequest, opts ...grpc.CallOption) (*Project, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(Project)
+	err := c.cc.Invoke(ctx, Manager_SetProjectSuspension_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -274,6 +286,7 @@ type ManagerServer interface {
 	Unseal(context.Context, *UnsealRequest) (*SystemStatus, error)
 	CreateProject(context.Context, *CreateProjectRequest) (*Project, error)
 	ListProjects(context.Context, *emptypb.Empty) (*ListProjectsResponse, error)
+	SetProjectSuspension(context.Context, *SetProjectSuspensionRequest) (*Project, error)
 	ListNamespaces(context.Context, *ListNamespacesRequest) (*ListNamespacesResponse, error)
 	ListSecrets(context.Context, *ListSecretsRequest) (*ListSecretsResponse, error)
 	ReadSecret(context.Context, *ReadSecretRequest) (*SecretValue, error)
@@ -314,6 +327,9 @@ func (UnimplementedManagerServer) CreateProject(context.Context, *CreateProjectR
 }
 func (UnimplementedManagerServer) ListProjects(context.Context, *emptypb.Empty) (*ListProjectsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListProjects not implemented")
+}
+func (UnimplementedManagerServer) SetProjectSuspension(context.Context, *SetProjectSuspensionRequest) (*Project, error) {
+	return nil, status.Error(codes.Unimplemented, "method SetProjectSuspension not implemented")
 }
 func (UnimplementedManagerServer) ListNamespaces(context.Context, *ListNamespacesRequest) (*ListNamespacesResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListNamespaces not implemented")
@@ -479,6 +495,24 @@ func _Manager_ListProjects_Handler(srv interface{}, ctx context.Context, dec fun
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(ManagerServer).ListProjects(ctx, req.(*emptypb.Empty))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Manager_SetProjectSuspension_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SetProjectSuspensionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ManagerServer).SetProjectSuspension(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Manager_SetProjectSuspension_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ManagerServer).SetProjectSuspension(ctx, req.(*SetProjectSuspensionRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -747,6 +781,10 @@ var Manager_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ListProjects",
 			Handler:    _Manager_ListProjects_Handler,
+		},
+		{
+			MethodName: "SetProjectSuspension",
+			Handler:    _Manager_SetProjectSuspension_Handler,
 		},
 		{
 			MethodName: "ListNamespaces",

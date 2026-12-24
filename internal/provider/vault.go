@@ -38,6 +38,7 @@ func Vault(mux *http.ServeMux, service *manager.Manager, review kubeReviewer, en
 		}
 	}
 	v := vaultRoutes(mux, service, review, database)
+	v.auditReject = service.AuditSecurityRejection
 	v.manager, v.services = service, engines.Services
 	if len(v.services) != 0 {
 		mux.HandleFunc("GET /v1/dynamic/creds/{service}", v.wrap(v.issueServiceLease))
@@ -76,11 +77,12 @@ func vaultRoutes(mux *http.ServeMux, backend VaultBackend, review kubeReviewer, 
 }
 
 type vaultAPI struct {
-	backend  VaultBackend
-	review   kubeReviewer
-	database vaultDatabaseLease
-	manager  *manager.Manager
-	services map[string]*externalEngine
+	backend     VaultBackend
+	review      kubeReviewer
+	database    vaultDatabaseLease
+	manager     *manager.Manager
+	services    map[string]*externalEngine
+	auditReject func(context.Context, string, error)
 }
 
 func (v *vaultAPI) wrap(next func(http.ResponseWriter, *http.Request)) http.HandlerFunc {
@@ -186,6 +188,9 @@ func vaultToken(r *http.Request) string {
 func (v *vaultAPI) session(r *http.Request) (context.Context, manager.VaultSession, error) {
 	session, err := v.backend.OpenVaultSession(r.Context(), vaultToken(r))
 	if err != nil {
+		if v.auditReject != nil && status.Code(err) == codes.Unauthenticated {
+			v.auditReject(r.Context(), "vault", err)
+		}
 		return nil, manager.VaultSession{}, err
 	}
 	defer clear(session.JWT)

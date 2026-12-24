@@ -29,6 +29,23 @@ type Auth struct {
 	OIDC        *OIDC
 	Kube        *Kubernetes
 	TrustDomain string
+	Admission   *Admission
+	AuditReject func(context.Context, string, error)
+}
+
+func (a *Auth) checkIdentity(ctx context.Context, channel string, identity manager.Identity, err error) error {
+	if err == nil && a.Admission != nil {
+		err = a.Admission.Identity(identity.Principal)
+	}
+	if err != nil && a.AuditReject != nil {
+		a.AuditReject(manager.WithIdentity(ctx, identity), channel, err)
+	}
+	return err
+}
+
+func (a *Auth) VaultReview(ctx context.Context, token string) (manager.Identity, error) {
+	identity, err := a.Kube.ReviewToken(ctx, token)
+	return identity, a.checkIdentity(ctx, "vault", identity, err)
 }
 
 type Kubernetes struct {
@@ -195,17 +212,19 @@ func (a *Auth) Interceptor(spiffe bool) grpc.UnaryServerInterceptor {
 		case len(auth) == 0 && spiffe:
 			connection, ok := peer.FromContext(ctx)
 			if !ok {
-				return nil, denied()
+				err = denied()
+				break
 			}
 			tlsInfo, ok := connection.AuthInfo.(credentials.TLSInfo)
 			if !ok {
-				return nil, denied()
+				err = denied()
+				break
 			}
 			user, err = a.spiffe(&tlsInfo.State)
 		default:
-			return nil, denied()
+			err = denied()
 		}
-		if err != nil {
+		if err := a.checkIdentity(ctx, "grpc", user, err); err != nil {
 			return nil, err
 		}
 		return next(manager.WithIdentity(ctx, user), req)
@@ -232,13 +251,16 @@ func (a *Auth) HTTP(next http.Handler, spiffe bool) http.Handler {
 		default:
 			err = denied()
 		}
-		if err != nil {
+		if err := a.checkIdentity(r.Context(), "http", user, err); err != nil {
 			w.Header().Set("Content-Type", "application/json")
 			code := http.StatusUnauthorized
 			if status.Code(err) == codes.PermissionDenied {
 				code = http.StatusForbidden
 			} else if status.Code(err) == codes.Unavailable {
 				code = http.StatusServiceUnavailable
+			} else if status.Code(err) == codes.ResourceExhausted {
+				code = http.StatusTooManyRequests
+				w.Header().Set("Retry-After", "1")
 			}
 			w.WriteHeader(code)
 			_ = json.NewEncoder(w).Encode(map[string]any{"code": status.Code(err), "message": status.Convert(err).Message()})

@@ -447,6 +447,7 @@ type Project struct {
 	Name          string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
 	Environment   string                 `protobuf:"bytes,3,opt,name=environment,proto3" json:"environment,omitempty"`
 	Namespace     string                 `protobuf:"bytes,4,opt,name=namespace,proto3" json:"namespace,omitempty"`
+	SuspendedAt   *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=suspended_at,json=suspendedAt,proto3" json:"suspended_at,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -509,6 +510,65 @@ func (x *Project) GetNamespace() string {
 	return ""
 }
 
+func (x *Project) GetSuspendedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.SuspendedAt
+	}
+	return nil
+}
+
+type SetProjectSuspensionRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ProjectId     string                 `protobuf:"bytes,1,opt,name=project_id,json=projectId,proto3" json:"project_id,omitempty"`
+	Suspended     *bool                  `protobuf:"varint,2,opt,name=suspended,proto3,oneof" json:"suspended,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SetProjectSuspensionRequest) Reset() {
+	*x = SetProjectSuspensionRequest{}
+	mi := &file_manager_v1_manager_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SetProjectSuspensionRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SetProjectSuspensionRequest) ProtoMessage() {}
+
+func (x *SetProjectSuspensionRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_manager_v1_manager_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SetProjectSuspensionRequest.ProtoReflect.Descriptor instead.
+func (*SetProjectSuspensionRequest) Descriptor() ([]byte, []int) {
+	return file_manager_v1_manager_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *SetProjectSuspensionRequest) GetProjectId() string {
+	if x != nil {
+		return x.ProjectId
+	}
+	return ""
+}
+
+func (x *SetProjectSuspensionRequest) GetSuspended() bool {
+	if x != nil && x.Suspended != nil {
+		return *x.Suspended
+	}
+	return false
+}
+
 type CreateProjectRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Project       *Project               `protobuf:"bytes,1,opt,name=project,proto3" json:"project,omitempty"`
@@ -518,7 +578,7 @@ type CreateProjectRequest struct {
 
 func (x *CreateProjectRequest) Reset() {
 	*x = CreateProjectRequest{}
-	mi := &file_manager_v1_manager_proto_msgTypes[6]
+	mi := &file_manager_v1_manager_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -530,7 +590,7 @@ func (x *CreateProjectRequest) String() string {
 func (*CreateProjectRequest) ProtoMessage() {}
 
 func (x *CreateProjectRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_manager_v1_manager_proto_msgTypes[6]
+	mi := &file_manager_v1_manager_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -543,7 +603,7 @@ func (x *CreateProjectRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateProjectRequest.ProtoReflect.Descriptor instead.
 func (*CreateProjectRequest) Descriptor() ([]byte, []int) {
-	return file_manager_v1_manager_proto_rawDescGZIP(), []int{6}
+	return file_manager_v1_manager_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *CreateProjectRequest) GetProject() *Project {
@@ -562,7 +622,7 @@ type ListProjectsResponse struct {
 
 func (x *ListProjectsResponse) Reset() {
 	*x = ListProjectsResponse{}
-	mi := &file_manager_v1_manager_proto_msgTypes[7]
+	mi := &file_manager_v1_manager_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -574,7 +634,7 @@ func (x *ListProjectsResponse) String() string {
 func (*ListProjectsResponse) ProtoMessage() {}
 
 func (x *ListProjectsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_manager_v1_manager_proto_msgTypes[7]
+	mi := &file_manager_v1_manager_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -587,7 +647,7 @@ func (x *ListProjectsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListProjectsResponse.ProtoReflect.Descriptor instead.
 func (*ListProjectsResponse) Descriptor() ([]byte, []int) {
-	return file_manager_v1_manager_proto_rawDescGZIP(), []int{7}
+	return file_manager_v1_manager_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *ListProjectsResponse) GetProjects() []*Project {
@@ -606,7 +666,7 @@ type ListNamespacesRequest struct {
 
 func (x *ListNamespacesRequest) Reset() {
 	*x = ListNamespacesRequest{}
-	mi := &file_manager_v1_manager_proto_msgTypes[8]
+	mi := &file_manager_v1_manager_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -618,7 +678,7 @@ func (x *ListNamespacesRequest) String() string {
 func (*ListNamespacesRequest) ProtoMessage() {}
 
 func (x *ListNamespacesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_manager_v1_manager_proto_msgTypes[8]
+	mi := &file_manager_v1_manager_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -631,7 +691,7 @@ func (x *ListNamespacesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListNamespacesRequest.ProtoReflect.Descriptor instead.
 func (*ListNamespacesRequest) Descriptor() ([]byte, []int) {
-	return file_manager_v1_manager_proto_rawDescGZIP(), []int{8}
+	return file_manager_v1_manager_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *ListNamespacesRequest) GetPageToken() string {
@@ -651,7 +711,7 @@ type ListNamespacesResponse struct {
 
 func (x *ListNamespacesResponse) Reset() {
 	*x = ListNamespacesResponse{}
-	mi := &file_manager_v1_manager_proto_msgTypes[9]
+	mi := &file_manager_v1_manager_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -663,7 +723,7 @@ func (x *ListNamespacesResponse) String() string {
 func (*ListNamespacesResponse) ProtoMessage() {}
 
 func (x *ListNamespacesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_manager_v1_manager_proto_msgTypes[9]
+	mi := &file_manager_v1_manager_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -676,7 +736,7 @@ func (x *ListNamespacesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListNamespacesResponse.ProtoReflect.Descriptor instead.
 func (*ListNamespacesResponse) Descriptor() ([]byte, []int) {
-	return file_manager_v1_manager_proto_rawDescGZIP(), []int{9}
+	return file_manager_v1_manager_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *ListNamespacesResponse) GetNamespaces() []string {
@@ -705,7 +765,7 @@ type SecretRef struct {
 
 func (x *SecretRef) Reset() {
 	*x = SecretRef{}
-	mi := &file_manager_v1_manager_proto_msgTypes[10]
+	mi := &file_manager_v1_manager_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -717,7 +777,7 @@ func (x *SecretRef) String() string {
 func (*SecretRef) ProtoMessage() {}
 
 func (x *SecretRef) ProtoReflect() protoreflect.Message {
-	mi := &file_manager_v1_manager_proto_msgTypes[10]
+	mi := &file_manager_v1_manager_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -730,7 +790,7 @@ func (x *SecretRef) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SecretRef.ProtoReflect.Descriptor instead.
 func (*SecretRef) Descriptor() ([]byte, []int) {
-	return file_manager_v1_manager_proto_rawDescGZIP(), []int{10}
+	return file_manager_v1_manager_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *SecretRef) GetProjectId() string {
@@ -772,7 +832,7 @@ type ListSecretsRequest struct {
 
 func (x *ListSecretsRequest) Reset() {
 	*x = ListSecretsRequest{}
-	mi := &file_manager_v1_manager_proto_msgTypes[11]
+	mi := &file_manager_v1_manager_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -784,7 +844,7 @@ func (x *ListSecretsRequest) String() string {
 func (*ListSecretsRequest) ProtoMessage() {}
 
 func (x *ListSecretsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_manager_v1_manager_proto_msgTypes[11]
+	mi := &file_manager_v1_manager_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -797,7 +857,7 @@ func (x *ListSecretsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListSecretsRequest.ProtoReflect.Descriptor instead.
 func (*ListSecretsRequest) Descriptor() ([]byte, []int) {
-	return file_manager_v1_manager_proto_rawDescGZIP(), []int{11}
+	return file_manager_v1_manager_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *ListSecretsRequest) GetProjectId() string {
@@ -831,7 +891,7 @@ type ListSecretsResponse struct {
 
 func (x *ListSecretsResponse) Reset() {
 	*x = ListSecretsResponse{}
-	mi := &file_manager_v1_manager_proto_msgTypes[12]
+	mi := &file_manager_v1_manager_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -843,7 +903,7 @@ func (x *ListSecretsResponse) String() string {
 func (*ListSecretsResponse) ProtoMessage() {}
 
 func (x *ListSecretsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_manager_v1_manager_proto_msgTypes[12]
+	mi := &file_manager_v1_manager_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -856,7 +916,7 @@ func (x *ListSecretsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListSecretsResponse.ProtoReflect.Descriptor instead.
 func (*ListSecretsResponse) Descriptor() ([]byte, []int) {
-	return file_manager_v1_manager_proto_rawDescGZIP(), []int{12}
+	return file_manager_v1_manager_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *ListSecretsResponse) GetSecrets() []*Secret {
@@ -884,7 +944,7 @@ type Secret struct {
 
 func (x *Secret) Reset() {
 	*x = Secret{}
-	mi := &file_manager_v1_manager_proto_msgTypes[13]
+	mi := &file_manager_v1_manager_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -896,7 +956,7 @@ func (x *Secret) String() string {
 func (*Secret) ProtoMessage() {}
 
 func (x *Secret) ProtoReflect() protoreflect.Message {
-	mi := &file_manager_v1_manager_proto_msgTypes[13]
+	mi := &file_manager_v1_manager_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -909,7 +969,7 @@ func (x *Secret) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Secret.ProtoReflect.Descriptor instead.
 func (*Secret) Descriptor() ([]byte, []int) {
-	return file_manager_v1_manager_proto_rawDescGZIP(), []int{13}
+	return file_manager_v1_manager_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *Secret) GetName() string {
@@ -941,13 +1001,14 @@ type Version struct {
 	EncryptionSuite string                 `protobuf:"bytes,4,opt,name=encryption_suite,json=encryptionSuite,proto3" json:"encryption_suite,omitempty"`
 	DeletedAt       *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=deleted_at,json=deletedAt,proto3" json:"deleted_at,omitempty"`
 	Destroyed       bool                   `protobuf:"varint,6,opt,name=destroyed,proto3" json:"destroyed,omitempty"`
+	ExpiresAt       *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
 
 func (x *Version) Reset() {
 	*x = Version{}
-	mi := &file_manager_v1_manager_proto_msgTypes[14]
+	mi := &file_manager_v1_manager_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -959,7 +1020,7 @@ func (x *Version) String() string {
 func (*Version) ProtoMessage() {}
 
 func (x *Version) ProtoReflect() protoreflect.Message {
-	mi := &file_manager_v1_manager_proto_msgTypes[14]
+	mi := &file_manager_v1_manager_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -972,7 +1033,7 @@ func (x *Version) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Version.ProtoReflect.Descriptor instead.
 func (*Version) Descriptor() ([]byte, []int) {
-	return file_manager_v1_manager_proto_rawDescGZIP(), []int{14}
+	return file_manager_v1_manager_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *Version) GetNumber() uint64 {
@@ -1017,6 +1078,13 @@ func (x *Version) GetDestroyed() bool {
 	return false
 }
 
+func (x *Version) GetExpiresAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.ExpiresAt
+	}
+	return nil
+}
+
 type SecretVersionRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	ProjectId     string                 `protobuf:"bytes,1,opt,name=project_id,json=projectId,proto3" json:"project_id,omitempty"`
@@ -1028,7 +1096,7 @@ type SecretVersionRequest struct {
 
 func (x *SecretVersionRequest) Reset() {
 	*x = SecretVersionRequest{}
-	mi := &file_manager_v1_manager_proto_msgTypes[15]
+	mi := &file_manager_v1_manager_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1040,7 +1108,7 @@ func (x *SecretVersionRequest) String() string {
 func (*SecretVersionRequest) ProtoMessage() {}
 
 func (x *SecretVersionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_manager_v1_manager_proto_msgTypes[15]
+	mi := &file_manager_v1_manager_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1053,7 +1121,7 @@ func (x *SecretVersionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SecretVersionRequest.ProtoReflect.Descriptor instead.
 func (*SecretVersionRequest) Descriptor() ([]byte, []int) {
-	return file_manager_v1_manager_proto_rawDescGZIP(), []int{15}
+	return file_manager_v1_manager_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *SecretVersionRequest) GetProjectId() string {
@@ -1088,7 +1156,7 @@ type ReadSecretRequest struct {
 
 func (x *ReadSecretRequest) Reset() {
 	*x = ReadSecretRequest{}
-	mi := &file_manager_v1_manager_proto_msgTypes[16]
+	mi := &file_manager_v1_manager_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1100,7 +1168,7 @@ func (x *ReadSecretRequest) String() string {
 func (*ReadSecretRequest) ProtoMessage() {}
 
 func (x *ReadSecretRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_manager_v1_manager_proto_msgTypes[16]
+	mi := &file_manager_v1_manager_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1113,7 +1181,7 @@ func (x *ReadSecretRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReadSecretRequest.ProtoReflect.Descriptor instead.
 func (*ReadSecretRequest) Descriptor() ([]byte, []int) {
-	return file_manager_v1_manager_proto_rawDescGZIP(), []int{16}
+	return file_manager_v1_manager_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *ReadSecretRequest) GetProjectId() string {
@@ -1147,7 +1215,7 @@ type SecretValue struct {
 
 func (x *SecretValue) Reset() {
 	*x = SecretValue{}
-	mi := &file_manager_v1_manager_proto_msgTypes[17]
+	mi := &file_manager_v1_manager_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1159,7 +1227,7 @@ func (x *SecretValue) String() string {
 func (*SecretValue) ProtoMessage() {}
 
 func (x *SecretValue) ProtoReflect() protoreflect.Message {
-	mi := &file_manager_v1_manager_proto_msgTypes[17]
+	mi := &file_manager_v1_manager_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1172,7 +1240,7 @@ func (x *SecretValue) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SecretValue.ProtoReflect.Descriptor instead.
 func (*SecretValue) Descriptor() ([]byte, []int) {
-	return file_manager_v1_manager_proto_rawDescGZIP(), []int{17}
+	return file_manager_v1_manager_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *SecretValue) GetValue() []byte {
@@ -1195,13 +1263,14 @@ type WriteSecretRequest struct {
 	Name            string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
 	Value           []byte                 `protobuf:"bytes,3,opt,name=value,proto3" json:"value,omitempty"`
 	ExpectedVersion *uint64                `protobuf:"varint,4,opt,name=expected_version,json=expectedVersion,proto3,oneof" json:"expected_version,omitempty"` // Zero means create only.
+	TtlSeconds      uint32                 `protobuf:"varint,5,opt,name=ttl_seconds,json=ttlSeconds,proto3" json:"ttl_seconds,omitempty"`                      // Zero means no expiration. Maximum is 2678400 seconds.
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
 
 func (x *WriteSecretRequest) Reset() {
 	*x = WriteSecretRequest{}
-	mi := &file_manager_v1_manager_proto_msgTypes[18]
+	mi := &file_manager_v1_manager_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1213,7 +1282,7 @@ func (x *WriteSecretRequest) String() string {
 func (*WriteSecretRequest) ProtoMessage() {}
 
 func (x *WriteSecretRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_manager_v1_manager_proto_msgTypes[18]
+	mi := &file_manager_v1_manager_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1226,7 +1295,7 @@ func (x *WriteSecretRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WriteSecretRequest.ProtoReflect.Descriptor instead.
 func (*WriteSecretRequest) Descriptor() ([]byte, []int) {
-	return file_manager_v1_manager_proto_rawDescGZIP(), []int{18}
+	return file_manager_v1_manager_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *WriteSecretRequest) GetProjectId() string {
@@ -1257,6 +1326,13 @@ func (x *WriteSecretRequest) GetExpectedVersion() uint64 {
 	return 0
 }
 
+func (x *WriteSecretRequest) GetTtlSeconds() uint32 {
+	if x != nil {
+		return x.TtlSeconds
+	}
+	return 0
+}
+
 type RollbackRequest struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	ProjectId       string                 `protobuf:"bytes,1,opt,name=project_id,json=projectId,proto3" json:"project_id,omitempty"`
@@ -1269,7 +1345,7 @@ type RollbackRequest struct {
 
 func (x *RollbackRequest) Reset() {
 	*x = RollbackRequest{}
-	mi := &file_manager_v1_manager_proto_msgTypes[19]
+	mi := &file_manager_v1_manager_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1281,7 +1357,7 @@ func (x *RollbackRequest) String() string {
 func (*RollbackRequest) ProtoMessage() {}
 
 func (x *RollbackRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_manager_v1_manager_proto_msgTypes[19]
+	mi := &file_manager_v1_manager_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1294,7 +1370,7 @@ func (x *RollbackRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RollbackRequest.ProtoReflect.Descriptor instead.
 func (*RollbackRequest) Descriptor() ([]byte, []int) {
-	return file_manager_v1_manager_proto_rawDescGZIP(), []int{19}
+	return file_manager_v1_manager_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *RollbackRequest) GetProjectId() string {
@@ -1335,7 +1411,7 @@ type ListVersionsResponse struct {
 
 func (x *ListVersionsResponse) Reset() {
 	*x = ListVersionsResponse{}
-	mi := &file_manager_v1_manager_proto_msgTypes[20]
+	mi := &file_manager_v1_manager_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1347,7 +1423,7 @@ func (x *ListVersionsResponse) String() string {
 func (*ListVersionsResponse) ProtoMessage() {}
 
 func (x *ListVersionsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_manager_v1_manager_proto_msgTypes[20]
+	mi := &file_manager_v1_manager_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1360,7 +1436,7 @@ func (x *ListVersionsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListVersionsResponse.ProtoReflect.Descriptor instead.
 func (*ListVersionsResponse) Descriptor() ([]byte, []int) {
-	return file_manager_v1_manager_proto_rawDescGZIP(), []int{20}
+	return file_manager_v1_manager_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *ListVersionsResponse) GetVersions() []*Version {
@@ -1387,7 +1463,7 @@ type Grant struct {
 
 func (x *Grant) Reset() {
 	*x = Grant{}
-	mi := &file_manager_v1_manager_proto_msgTypes[21]
+	mi := &file_manager_v1_manager_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1399,7 +1475,7 @@ func (x *Grant) String() string {
 func (*Grant) ProtoMessage() {}
 
 func (x *Grant) ProtoReflect() protoreflect.Message {
-	mi := &file_manager_v1_manager_proto_msgTypes[21]
+	mi := &file_manager_v1_manager_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1412,7 +1488,7 @@ func (x *Grant) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Grant.ProtoReflect.Descriptor instead.
 func (*Grant) Descriptor() ([]byte, []int) {
-	return file_manager_v1_manager_proto_rawDescGZIP(), []int{21}
+	return file_manager_v1_manager_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *Grant) GetPrincipal() string {
@@ -1438,7 +1514,7 @@ type ListGrantsRequest struct {
 
 func (x *ListGrantsRequest) Reset() {
 	*x = ListGrantsRequest{}
-	mi := &file_manager_v1_manager_proto_msgTypes[22]
+	mi := &file_manager_v1_manager_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1450,7 +1526,7 @@ func (x *ListGrantsRequest) String() string {
 func (*ListGrantsRequest) ProtoMessage() {}
 
 func (x *ListGrantsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_manager_v1_manager_proto_msgTypes[22]
+	mi := &file_manager_v1_manager_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1463,7 +1539,7 @@ func (x *ListGrantsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListGrantsRequest.ProtoReflect.Descriptor instead.
 func (*ListGrantsRequest) Descriptor() ([]byte, []int) {
-	return file_manager_v1_manager_proto_rawDescGZIP(), []int{22}
+	return file_manager_v1_manager_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *ListGrantsRequest) GetProjectId() string {
@@ -1482,7 +1558,7 @@ type ListGrantsResponse struct {
 
 func (x *ListGrantsResponse) Reset() {
 	*x = ListGrantsResponse{}
-	mi := &file_manager_v1_manager_proto_msgTypes[23]
+	mi := &file_manager_v1_manager_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1494,7 +1570,7 @@ func (x *ListGrantsResponse) String() string {
 func (*ListGrantsResponse) ProtoMessage() {}
 
 func (x *ListGrantsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_manager_v1_manager_proto_msgTypes[23]
+	mi := &file_manager_v1_manager_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1507,7 +1583,7 @@ func (x *ListGrantsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListGrantsResponse.ProtoReflect.Descriptor instead.
 func (*ListGrantsResponse) Descriptor() ([]byte, []int) {
-	return file_manager_v1_manager_proto_rawDescGZIP(), []int{23}
+	return file_manager_v1_manager_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *ListGrantsResponse) GetGrants() []*Grant {
@@ -1527,7 +1603,7 @@ type SetGrantRequest struct {
 
 func (x *SetGrantRequest) Reset() {
 	*x = SetGrantRequest{}
-	mi := &file_manager_v1_manager_proto_msgTypes[24]
+	mi := &file_manager_v1_manager_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1539,7 +1615,7 @@ func (x *SetGrantRequest) String() string {
 func (*SetGrantRequest) ProtoMessage() {}
 
 func (x *SetGrantRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_manager_v1_manager_proto_msgTypes[24]
+	mi := &file_manager_v1_manager_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1552,7 +1628,7 @@ func (x *SetGrantRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetGrantRequest.ProtoReflect.Descriptor instead.
 func (*SetGrantRequest) Descriptor() ([]byte, []int) {
-	return file_manager_v1_manager_proto_rawDescGZIP(), []int{24}
+	return file_manager_v1_manager_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *SetGrantRequest) GetProjectId() string {
@@ -1579,7 +1655,7 @@ type DeleteGrantRequest struct {
 
 func (x *DeleteGrantRequest) Reset() {
 	*x = DeleteGrantRequest{}
-	mi := &file_manager_v1_manager_proto_msgTypes[25]
+	mi := &file_manager_v1_manager_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1591,7 +1667,7 @@ func (x *DeleteGrantRequest) String() string {
 func (*DeleteGrantRequest) ProtoMessage() {}
 
 func (x *DeleteGrantRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_manager_v1_manager_proto_msgTypes[25]
+	mi := &file_manager_v1_manager_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1604,7 +1680,7 @@ func (x *DeleteGrantRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteGrantRequest.ProtoReflect.Descriptor instead.
 func (*DeleteGrantRequest) Descriptor() ([]byte, []int) {
-	return file_manager_v1_manager_proto_rawDescGZIP(), []int{25}
+	return file_manager_v1_manager_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *DeleteGrantRequest) GetProjectId() string {
@@ -1637,7 +1713,7 @@ type SearchAuditRequest struct {
 
 func (x *SearchAuditRequest) Reset() {
 	*x = SearchAuditRequest{}
-	mi := &file_manager_v1_manager_proto_msgTypes[26]
+	mi := &file_manager_v1_manager_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1649,7 +1725,7 @@ func (x *SearchAuditRequest) String() string {
 func (*SearchAuditRequest) ProtoMessage() {}
 
 func (x *SearchAuditRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_manager_v1_manager_proto_msgTypes[26]
+	mi := &file_manager_v1_manager_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1662,7 +1738,7 @@ func (x *SearchAuditRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SearchAuditRequest.ProtoReflect.Descriptor instead.
 func (*SearchAuditRequest) Descriptor() ([]byte, []int) {
-	return file_manager_v1_manager_proto_rawDescGZIP(), []int{26}
+	return file_manager_v1_manager_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *SearchAuditRequest) GetProjectId() string {
@@ -1730,7 +1806,7 @@ type AuditEvent struct {
 
 func (x *AuditEvent) Reset() {
 	*x = AuditEvent{}
-	mi := &file_manager_v1_manager_proto_msgTypes[27]
+	mi := &file_manager_v1_manager_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1742,7 +1818,7 @@ func (x *AuditEvent) String() string {
 func (*AuditEvent) ProtoMessage() {}
 
 func (x *AuditEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_manager_v1_manager_proto_msgTypes[27]
+	mi := &file_manager_v1_manager_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1755,7 +1831,7 @@ func (x *AuditEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AuditEvent.ProtoReflect.Descriptor instead.
 func (*AuditEvent) Descriptor() ([]byte, []int) {
-	return file_manager_v1_manager_proto_rawDescGZIP(), []int{27}
+	return file_manager_v1_manager_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *AuditEvent) GetCloudeventJson() string {
@@ -1775,7 +1851,7 @@ type SearchAuditResponse struct {
 
 func (x *SearchAuditResponse) Reset() {
 	*x = SearchAuditResponse{}
-	mi := &file_manager_v1_manager_proto_msgTypes[28]
+	mi := &file_manager_v1_manager_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1787,7 +1863,7 @@ func (x *SearchAuditResponse) String() string {
 func (*SearchAuditResponse) ProtoMessage() {}
 
 func (x *SearchAuditResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_manager_v1_manager_proto_msgTypes[28]
+	mi := &file_manager_v1_manager_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1800,7 +1876,7 @@ func (x *SearchAuditResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SearchAuditResponse.ProtoReflect.Descriptor instead.
 func (*SearchAuditResponse) Descriptor() ([]byte, []int) {
-	return file_manager_v1_manager_proto_rawDescGZIP(), []int{28}
+	return file_manager_v1_manager_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *SearchAuditResponse) GetEvents() []*AuditEvent {
@@ -1844,12 +1920,19 @@ const file_manager_v1_manager_proto_rawDesc = "" +
 	"\bsetup_id\x18\x01 \x01(\tR\asetupId\x12\x16\n" +
 	"\x06shares\x18\x02 \x03(\fR\x06shares\"%\n" +
 	"\rUnsealRequest\x12\x14\n" +
-	"\x05share\x18\x01 \x01(\fR\x05share\"m\n" +
+	"\x05share\x18\x01 \x01(\fR\x05share\"\xac\x01\n" +
 	"\aProject\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12 \n" +
 	"\venvironment\x18\x03 \x01(\tR\venvironment\x12\x1c\n" +
-	"\tnamespace\x18\x04 \x01(\tR\tnamespace\"E\n" +
+	"\tnamespace\x18\x04 \x01(\tR\tnamespace\x12=\n" +
+	"\fsuspended_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\vsuspendedAt\"m\n" +
+	"\x1bSetProjectSuspensionRequest\x12\x1d\n" +
+	"\n" +
+	"project_id\x18\x01 \x01(\tR\tprojectId\x12!\n" +
+	"\tsuspended\x18\x02 \x01(\bH\x00R\tsuspended\x88\x01\x01B\f\n" +
+	"\n" +
+	"_suspended\"E\n" +
 	"\x14CreateProjectRequest\x12-\n" +
 	"\aproject\x18\x01 \x01(\v2\x13.manager.v1.ProjectR\aproject\"G\n" +
 	"\x14ListProjectsResponse\x12/\n" +
@@ -1881,7 +1964,7 @@ const file_manager_v1_manager_proto_rawDesc = "" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12'\n" +
 	"\x0fcurrent_version\x18\x02 \x01(\x04R\x0ecurrentVersion\x129\n" +
 	"\n" +
-	"updated_at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\"\x8a\x02\n" +
+	"updated_at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\"\xc5\x02\n" +
 	"\aVersion\x12\x16\n" +
 	"\x06number\x18\x01 \x01(\x04R\x06number\x129\n" +
 	"\n" +
@@ -1890,7 +1973,9 @@ const file_manager_v1_manager_proto_rawDesc = "" +
 	"\x10encryption_suite\x18\x04 \x01(\tR\x0fencryptionSuite\x129\n" +
 	"\n" +
 	"deleted_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\tdeletedAt\x12\x1c\n" +
-	"\tdestroyed\x18\x06 \x01(\bR\tdestroyed\"c\n" +
+	"\tdestroyed\x18\x06 \x01(\bR\tdestroyed\x129\n" +
+	"\n" +
+	"expires_at\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\"c\n" +
 	"\x14SecretVersionRequest\x12\x1d\n" +
 	"\n" +
 	"project_id\x18\x01 \x01(\tR\tprojectId\x12\x12\n" +
@@ -1903,13 +1988,15 @@ const file_manager_v1_manager_proto_rawDesc = "" +
 	"\aversion\x18\x03 \x01(\x04R\aversion\"R\n" +
 	"\vSecretValue\x12\x14\n" +
 	"\x05value\x18\x01 \x01(\fR\x05value\x12-\n" +
-	"\aversion\x18\x02 \x01(\v2\x13.manager.v1.VersionR\aversion\"\xa2\x01\n" +
+	"\aversion\x18\x02 \x01(\v2\x13.manager.v1.VersionR\aversion\"\xc3\x01\n" +
 	"\x12WriteSecretRequest\x12\x1d\n" +
 	"\n" +
 	"project_id\x18\x01 \x01(\tR\tprojectId\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x14\n" +
 	"\x05value\x18\x03 \x01(\fR\x05value\x12.\n" +
-	"\x10expected_version\x18\x04 \x01(\x04H\x00R\x0fexpectedVersion\x88\x01\x01B\x13\n" +
+	"\x10expected_version\x18\x04 \x01(\x04H\x00R\x0fexpectedVersion\x88\x01\x01\x12\x1f\n" +
+	"\vttl_seconds\x18\x05 \x01(\rR\n" +
+	"ttlSecondsB\x13\n" +
 	"\x11_expected_version\"\xa3\x01\n" +
 	"\x0fRollbackRequest\x12\x1d\n" +
 	"\n" +
@@ -1963,7 +2050,7 @@ const file_manager_v1_manager_proto_rawDesc = "" +
 	"\vROLE_READER\x10\x01\x12\x0f\n" +
 	"\vROLE_WRITER\x10\x02\x12\x0e\n" +
 	"\n" +
-	"ROLE_ADMIN\x10\x032\xd5\x11\n" +
+	"ROLE_ADMIN\x10\x032\xf2\x12\n" +
 	"\aManager\x12N\n" +
 	"\x06Status\x12\x16.google.protobuf.Empty\x1a\x18.manager.v1.SystemStatus\"\x12\x82\xd3\xe4\x93\x02\f\x12\n" +
 	"/v1/system\x12m\n" +
@@ -1972,7 +2059,8 @@ const file_manager_v1_manager_proto_rawDesc = "" +
 	"\x11ConfirmInitialize\x12$.manager.v1.ConfirmInitializeRequest\x1a\x18.manager.v1.SystemStatus\"\x1d\x82\xd3\xe4\x93\x02\x17:\x01*\"\x12/v1/system/confirm\x12[\n" +
 	"\x06Unseal\x12\x19.manager.v1.UnsealRequest\x1a\x18.manager.v1.SystemStatus\"\x1c\x82\xd3\xe4\x93\x02\x16:\x01*\"\x11/v1/system/unseal\x12e\n" +
 	"\rCreateProject\x12 .manager.v1.CreateProjectRequest\x1a\x13.manager.v1.Project\"\x1d\x82\xd3\xe4\x93\x02\x17:\aproject\"\f/v1/projects\x12^\n" +
-	"\fListProjects\x12\x16.google.protobuf.Empty\x1a .manager.v1.ListProjectsResponse\"\x14\x82\xd3\xe4\x93\x02\x0e\x12\f/v1/projects\x12o\n" +
+	"\fListProjects\x12\x16.google.protobuf.Empty\x1a .manager.v1.ListProjectsResponse\"\x14\x82\xd3\xe4\x93\x02\x0e\x12\f/v1/projects\x12\x85\x01\n" +
+	"\x14SetProjectSuspension\x12'.manager.v1.SetProjectSuspensionRequest\x1a\x13.manager.v1.Project\"/\x82\xd3\xe4\x93\x02):\x01*\x1a$/v1/projects/{project_id}/suspension\x12o\n" +
 	"\x0eListNamespaces\x12!.manager.v1.ListNamespacesRequest\x1a\".manager.v1.ListNamespacesResponse\"\x16\x82\xd3\xe4\x93\x02\x10\x12\x0e/v1/namespaces\x12y\n" +
 	"\vListSecrets\x12\x1e.manager.v1.ListSecretsRequest\x1a\x1f.manager.v1.ListSecretsResponse\")\x82\xd3\xe4\x93\x02#\x12!/v1/projects/{project_id}/secrets\x12|\n" +
 	"\n" +
@@ -1986,8 +2074,8 @@ const file_manager_v1_manager_proto_rawDesc = "" +
 	"\n" +
 	"ListGrants\x12\x1d.manager.v1.ListGrantsRequest\x1a\x1e.manager.v1.ListGrantsResponse\"(\x82\xd3\xe4\x93\x02\"\x12 /v1/projects/{project_id}/grants\x12l\n" +
 	"\bSetGrant\x12\x1b.manager.v1.SetGrantRequest\x1a\x16.google.protobuf.Empty\"+\x82\xd3\xe4\x93\x02%:\x01*\x1a /v1/projects/{project_id}/grants\x12o\n" +
-	"\vDeleteGrant\x12\x1e.manager.v1.DeleteGrantRequest\x1a\x16.google.protobuf.Empty\"(\x82\xd3\xe4\x93\x02\"* /v1/projects/{project_id}/grants\x12w\n" +
-	"\vSearchAudit\x12\x1e.manager.v1.SearchAuditRequest\x1a\x1f.manager.v1.SearchAuditResponse\"'\x82\xd3\xe4\x93\x02!\x12\x1f/v1/projects/{project_id}/auditB5Z3example.com/secret-manager/gen/manager/v1;managerv1b\x06proto3"
+	"\vDeleteGrant\x12\x1e.manager.v1.DeleteGrantRequest\x1a\x16.google.protobuf.Empty\"(\x82\xd3\xe4\x93\x02\"* /v1/projects/{project_id}/grants\x12\x8b\x01\n" +
+	"\vSearchAudit\x12\x1e.manager.v1.SearchAuditRequest\x1a\x1f.manager.v1.SearchAuditResponse\";\x82\xd3\xe4\x93\x025Z\x12\x12\x10/v1/system/audit\x12\x1f/v1/projects/{project_id}/auditB5Z3example.com/secret-manager/gen/manager/v1;managerv1b\x06proto3"
 
 var (
 	file_manager_v1_manager_proto_rawDescOnce sync.Once
@@ -2002,102 +2090,107 @@ func file_manager_v1_manager_proto_rawDescGZIP() []byte {
 }
 
 var file_manager_v1_manager_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_manager_v1_manager_proto_msgTypes = make([]protoimpl.MessageInfo, 29)
+var file_manager_v1_manager_proto_msgTypes = make([]protoimpl.MessageInfo, 30)
 var file_manager_v1_manager_proto_goTypes = []any{
-	(SealMode)(0),                    // 0: manager.v1.SealMode
-	(Role)(0),                        // 1: manager.v1.Role
-	(*SystemStatus)(nil),             // 2: manager.v1.SystemStatus
-	(*InitializeRequest)(nil),        // 3: manager.v1.InitializeRequest
-	(*InitializeResponse)(nil),       // 4: manager.v1.InitializeResponse
-	(*ConfirmInitializeRequest)(nil), // 5: manager.v1.ConfirmInitializeRequest
-	(*UnsealRequest)(nil),            // 6: manager.v1.UnsealRequest
-	(*Project)(nil),                  // 7: manager.v1.Project
-	(*CreateProjectRequest)(nil),     // 8: manager.v1.CreateProjectRequest
-	(*ListProjectsResponse)(nil),     // 9: manager.v1.ListProjectsResponse
-	(*ListNamespacesRequest)(nil),    // 10: manager.v1.ListNamespacesRequest
-	(*ListNamespacesResponse)(nil),   // 11: manager.v1.ListNamespacesResponse
-	(*SecretRef)(nil),                // 12: manager.v1.SecretRef
-	(*ListSecretsRequest)(nil),       // 13: manager.v1.ListSecretsRequest
-	(*ListSecretsResponse)(nil),      // 14: manager.v1.ListSecretsResponse
-	(*Secret)(nil),                   // 15: manager.v1.Secret
-	(*Version)(nil),                  // 16: manager.v1.Version
-	(*SecretVersionRequest)(nil),     // 17: manager.v1.SecretVersionRequest
-	(*ReadSecretRequest)(nil),        // 18: manager.v1.ReadSecretRequest
-	(*SecretValue)(nil),              // 19: manager.v1.SecretValue
-	(*WriteSecretRequest)(nil),       // 20: manager.v1.WriteSecretRequest
-	(*RollbackRequest)(nil),          // 21: manager.v1.RollbackRequest
-	(*ListVersionsResponse)(nil),     // 22: manager.v1.ListVersionsResponse
-	(*Grant)(nil),                    // 23: manager.v1.Grant
-	(*ListGrantsRequest)(nil),        // 24: manager.v1.ListGrantsRequest
-	(*ListGrantsResponse)(nil),       // 25: manager.v1.ListGrantsResponse
-	(*SetGrantRequest)(nil),          // 26: manager.v1.SetGrantRequest
-	(*DeleteGrantRequest)(nil),       // 27: manager.v1.DeleteGrantRequest
-	(*SearchAuditRequest)(nil),       // 28: manager.v1.SearchAuditRequest
-	(*AuditEvent)(nil),               // 29: manager.v1.AuditEvent
-	(*SearchAuditResponse)(nil),      // 30: manager.v1.SearchAuditResponse
-	(*timestamppb.Timestamp)(nil),    // 31: google.protobuf.Timestamp
-	(*emptypb.Empty)(nil),            // 32: google.protobuf.Empty
+	(SealMode)(0),                       // 0: manager.v1.SealMode
+	(Role)(0),                           // 1: manager.v1.Role
+	(*SystemStatus)(nil),                // 2: manager.v1.SystemStatus
+	(*InitializeRequest)(nil),           // 3: manager.v1.InitializeRequest
+	(*InitializeResponse)(nil),          // 4: manager.v1.InitializeResponse
+	(*ConfirmInitializeRequest)(nil),    // 5: manager.v1.ConfirmInitializeRequest
+	(*UnsealRequest)(nil),               // 6: manager.v1.UnsealRequest
+	(*Project)(nil),                     // 7: manager.v1.Project
+	(*SetProjectSuspensionRequest)(nil), // 8: manager.v1.SetProjectSuspensionRequest
+	(*CreateProjectRequest)(nil),        // 9: manager.v1.CreateProjectRequest
+	(*ListProjectsResponse)(nil),        // 10: manager.v1.ListProjectsResponse
+	(*ListNamespacesRequest)(nil),       // 11: manager.v1.ListNamespacesRequest
+	(*ListNamespacesResponse)(nil),      // 12: manager.v1.ListNamespacesResponse
+	(*SecretRef)(nil),                   // 13: manager.v1.SecretRef
+	(*ListSecretsRequest)(nil),          // 14: manager.v1.ListSecretsRequest
+	(*ListSecretsResponse)(nil),         // 15: manager.v1.ListSecretsResponse
+	(*Secret)(nil),                      // 16: manager.v1.Secret
+	(*Version)(nil),                     // 17: manager.v1.Version
+	(*SecretVersionRequest)(nil),        // 18: manager.v1.SecretVersionRequest
+	(*ReadSecretRequest)(nil),           // 19: manager.v1.ReadSecretRequest
+	(*SecretValue)(nil),                 // 20: manager.v1.SecretValue
+	(*WriteSecretRequest)(nil),          // 21: manager.v1.WriteSecretRequest
+	(*RollbackRequest)(nil),             // 22: manager.v1.RollbackRequest
+	(*ListVersionsResponse)(nil),        // 23: manager.v1.ListVersionsResponse
+	(*Grant)(nil),                       // 24: manager.v1.Grant
+	(*ListGrantsRequest)(nil),           // 25: manager.v1.ListGrantsRequest
+	(*ListGrantsResponse)(nil),          // 26: manager.v1.ListGrantsResponse
+	(*SetGrantRequest)(nil),             // 27: manager.v1.SetGrantRequest
+	(*DeleteGrantRequest)(nil),          // 28: manager.v1.DeleteGrantRequest
+	(*SearchAuditRequest)(nil),          // 29: manager.v1.SearchAuditRequest
+	(*AuditEvent)(nil),                  // 30: manager.v1.AuditEvent
+	(*SearchAuditResponse)(nil),         // 31: manager.v1.SearchAuditResponse
+	(*timestamppb.Timestamp)(nil),       // 32: google.protobuf.Timestamp
+	(*emptypb.Empty)(nil),               // 33: google.protobuf.Empty
 }
 var file_manager_v1_manager_proto_depIdxs = []int32{
 	0,  // 0: manager.v1.SystemStatus.mode:type_name -> manager.v1.SealMode
 	0,  // 1: manager.v1.InitializeRequest.mode:type_name -> manager.v1.SealMode
 	2,  // 2: manager.v1.InitializeResponse.system:type_name -> manager.v1.SystemStatus
-	7,  // 3: manager.v1.CreateProjectRequest.project:type_name -> manager.v1.Project
-	7,  // 4: manager.v1.ListProjectsResponse.projects:type_name -> manager.v1.Project
-	15, // 5: manager.v1.ListSecretsResponse.secrets:type_name -> manager.v1.Secret
-	31, // 6: manager.v1.Secret.updated_at:type_name -> google.protobuf.Timestamp
-	31, // 7: manager.v1.Version.created_at:type_name -> google.protobuf.Timestamp
-	31, // 8: manager.v1.Version.deleted_at:type_name -> google.protobuf.Timestamp
-	16, // 9: manager.v1.SecretValue.version:type_name -> manager.v1.Version
-	16, // 10: manager.v1.ListVersionsResponse.versions:type_name -> manager.v1.Version
-	1,  // 11: manager.v1.Grant.role:type_name -> manager.v1.Role
-	23, // 12: manager.v1.ListGrantsResponse.grants:type_name -> manager.v1.Grant
-	23, // 13: manager.v1.SetGrantRequest.grant:type_name -> manager.v1.Grant
-	31, // 14: manager.v1.SearchAuditRequest.since:type_name -> google.protobuf.Timestamp
-	29, // 15: manager.v1.SearchAuditResponse.events:type_name -> manager.v1.AuditEvent
-	32, // 16: manager.v1.Manager.Status:input_type -> google.protobuf.Empty
-	3,  // 17: manager.v1.Manager.Initialize:input_type -> manager.v1.InitializeRequest
-	5,  // 18: manager.v1.Manager.ConfirmInitialize:input_type -> manager.v1.ConfirmInitializeRequest
-	6,  // 19: manager.v1.Manager.Unseal:input_type -> manager.v1.UnsealRequest
-	8,  // 20: manager.v1.Manager.CreateProject:input_type -> manager.v1.CreateProjectRequest
-	32, // 21: manager.v1.Manager.ListProjects:input_type -> google.protobuf.Empty
-	10, // 22: manager.v1.Manager.ListNamespaces:input_type -> manager.v1.ListNamespacesRequest
-	13, // 23: manager.v1.Manager.ListSecrets:input_type -> manager.v1.ListSecretsRequest
-	18, // 24: manager.v1.Manager.ReadSecret:input_type -> manager.v1.ReadSecretRequest
-	20, // 25: manager.v1.Manager.WriteSecret:input_type -> manager.v1.WriteSecretRequest
-	12, // 26: manager.v1.Manager.ListVersions:input_type -> manager.v1.SecretRef
-	21, // 27: manager.v1.Manager.Rollback:input_type -> manager.v1.RollbackRequest
-	17, // 28: manager.v1.Manager.DeleteVersion:input_type -> manager.v1.SecretVersionRequest
-	17, // 29: manager.v1.Manager.RestoreVersion:input_type -> manager.v1.SecretVersionRequest
-	17, // 30: manager.v1.Manager.DestroyVersion:input_type -> manager.v1.SecretVersionRequest
-	24, // 31: manager.v1.Manager.ListGrants:input_type -> manager.v1.ListGrantsRequest
-	26, // 32: manager.v1.Manager.SetGrant:input_type -> manager.v1.SetGrantRequest
-	27, // 33: manager.v1.Manager.DeleteGrant:input_type -> manager.v1.DeleteGrantRequest
-	28, // 34: manager.v1.Manager.SearchAudit:input_type -> manager.v1.SearchAuditRequest
-	2,  // 35: manager.v1.Manager.Status:output_type -> manager.v1.SystemStatus
-	4,  // 36: manager.v1.Manager.Initialize:output_type -> manager.v1.InitializeResponse
-	2,  // 37: manager.v1.Manager.ConfirmInitialize:output_type -> manager.v1.SystemStatus
-	2,  // 38: manager.v1.Manager.Unseal:output_type -> manager.v1.SystemStatus
-	7,  // 39: manager.v1.Manager.CreateProject:output_type -> manager.v1.Project
-	9,  // 40: manager.v1.Manager.ListProjects:output_type -> manager.v1.ListProjectsResponse
-	11, // 41: manager.v1.Manager.ListNamespaces:output_type -> manager.v1.ListNamespacesResponse
-	14, // 42: manager.v1.Manager.ListSecrets:output_type -> manager.v1.ListSecretsResponse
-	19, // 43: manager.v1.Manager.ReadSecret:output_type -> manager.v1.SecretValue
-	16, // 44: manager.v1.Manager.WriteSecret:output_type -> manager.v1.Version
-	22, // 45: manager.v1.Manager.ListVersions:output_type -> manager.v1.ListVersionsResponse
-	16, // 46: manager.v1.Manager.Rollback:output_type -> manager.v1.Version
-	16, // 47: manager.v1.Manager.DeleteVersion:output_type -> manager.v1.Version
-	16, // 48: manager.v1.Manager.RestoreVersion:output_type -> manager.v1.Version
-	16, // 49: manager.v1.Manager.DestroyVersion:output_type -> manager.v1.Version
-	25, // 50: manager.v1.Manager.ListGrants:output_type -> manager.v1.ListGrantsResponse
-	32, // 51: manager.v1.Manager.SetGrant:output_type -> google.protobuf.Empty
-	32, // 52: manager.v1.Manager.DeleteGrant:output_type -> google.protobuf.Empty
-	30, // 53: manager.v1.Manager.SearchAudit:output_type -> manager.v1.SearchAuditResponse
-	35, // [35:54] is the sub-list for method output_type
-	16, // [16:35] is the sub-list for method input_type
-	16, // [16:16] is the sub-list for extension type_name
-	16, // [16:16] is the sub-list for extension extendee
-	0,  // [0:16] is the sub-list for field type_name
+	32, // 3: manager.v1.Project.suspended_at:type_name -> google.protobuf.Timestamp
+	7,  // 4: manager.v1.CreateProjectRequest.project:type_name -> manager.v1.Project
+	7,  // 5: manager.v1.ListProjectsResponse.projects:type_name -> manager.v1.Project
+	16, // 6: manager.v1.ListSecretsResponse.secrets:type_name -> manager.v1.Secret
+	32, // 7: manager.v1.Secret.updated_at:type_name -> google.protobuf.Timestamp
+	32, // 8: manager.v1.Version.created_at:type_name -> google.protobuf.Timestamp
+	32, // 9: manager.v1.Version.deleted_at:type_name -> google.protobuf.Timestamp
+	32, // 10: manager.v1.Version.expires_at:type_name -> google.protobuf.Timestamp
+	17, // 11: manager.v1.SecretValue.version:type_name -> manager.v1.Version
+	17, // 12: manager.v1.ListVersionsResponse.versions:type_name -> manager.v1.Version
+	1,  // 13: manager.v1.Grant.role:type_name -> manager.v1.Role
+	24, // 14: manager.v1.ListGrantsResponse.grants:type_name -> manager.v1.Grant
+	24, // 15: manager.v1.SetGrantRequest.grant:type_name -> manager.v1.Grant
+	32, // 16: manager.v1.SearchAuditRequest.since:type_name -> google.protobuf.Timestamp
+	30, // 17: manager.v1.SearchAuditResponse.events:type_name -> manager.v1.AuditEvent
+	33, // 18: manager.v1.Manager.Status:input_type -> google.protobuf.Empty
+	3,  // 19: manager.v1.Manager.Initialize:input_type -> manager.v1.InitializeRequest
+	5,  // 20: manager.v1.Manager.ConfirmInitialize:input_type -> manager.v1.ConfirmInitializeRequest
+	6,  // 21: manager.v1.Manager.Unseal:input_type -> manager.v1.UnsealRequest
+	9,  // 22: manager.v1.Manager.CreateProject:input_type -> manager.v1.CreateProjectRequest
+	33, // 23: manager.v1.Manager.ListProjects:input_type -> google.protobuf.Empty
+	8,  // 24: manager.v1.Manager.SetProjectSuspension:input_type -> manager.v1.SetProjectSuspensionRequest
+	11, // 25: manager.v1.Manager.ListNamespaces:input_type -> manager.v1.ListNamespacesRequest
+	14, // 26: manager.v1.Manager.ListSecrets:input_type -> manager.v1.ListSecretsRequest
+	19, // 27: manager.v1.Manager.ReadSecret:input_type -> manager.v1.ReadSecretRequest
+	21, // 28: manager.v1.Manager.WriteSecret:input_type -> manager.v1.WriteSecretRequest
+	13, // 29: manager.v1.Manager.ListVersions:input_type -> manager.v1.SecretRef
+	22, // 30: manager.v1.Manager.Rollback:input_type -> manager.v1.RollbackRequest
+	18, // 31: manager.v1.Manager.DeleteVersion:input_type -> manager.v1.SecretVersionRequest
+	18, // 32: manager.v1.Manager.RestoreVersion:input_type -> manager.v1.SecretVersionRequest
+	18, // 33: manager.v1.Manager.DestroyVersion:input_type -> manager.v1.SecretVersionRequest
+	25, // 34: manager.v1.Manager.ListGrants:input_type -> manager.v1.ListGrantsRequest
+	27, // 35: manager.v1.Manager.SetGrant:input_type -> manager.v1.SetGrantRequest
+	28, // 36: manager.v1.Manager.DeleteGrant:input_type -> manager.v1.DeleteGrantRequest
+	29, // 37: manager.v1.Manager.SearchAudit:input_type -> manager.v1.SearchAuditRequest
+	2,  // 38: manager.v1.Manager.Status:output_type -> manager.v1.SystemStatus
+	4,  // 39: manager.v1.Manager.Initialize:output_type -> manager.v1.InitializeResponse
+	2,  // 40: manager.v1.Manager.ConfirmInitialize:output_type -> manager.v1.SystemStatus
+	2,  // 41: manager.v1.Manager.Unseal:output_type -> manager.v1.SystemStatus
+	7,  // 42: manager.v1.Manager.CreateProject:output_type -> manager.v1.Project
+	10, // 43: manager.v1.Manager.ListProjects:output_type -> manager.v1.ListProjectsResponse
+	7,  // 44: manager.v1.Manager.SetProjectSuspension:output_type -> manager.v1.Project
+	12, // 45: manager.v1.Manager.ListNamespaces:output_type -> manager.v1.ListNamespacesResponse
+	15, // 46: manager.v1.Manager.ListSecrets:output_type -> manager.v1.ListSecretsResponse
+	20, // 47: manager.v1.Manager.ReadSecret:output_type -> manager.v1.SecretValue
+	17, // 48: manager.v1.Manager.WriteSecret:output_type -> manager.v1.Version
+	23, // 49: manager.v1.Manager.ListVersions:output_type -> manager.v1.ListVersionsResponse
+	17, // 50: manager.v1.Manager.Rollback:output_type -> manager.v1.Version
+	17, // 51: manager.v1.Manager.DeleteVersion:output_type -> manager.v1.Version
+	17, // 52: manager.v1.Manager.RestoreVersion:output_type -> manager.v1.Version
+	17, // 53: manager.v1.Manager.DestroyVersion:output_type -> manager.v1.Version
+	26, // 54: manager.v1.Manager.ListGrants:output_type -> manager.v1.ListGrantsResponse
+	33, // 55: manager.v1.Manager.SetGrant:output_type -> google.protobuf.Empty
+	33, // 56: manager.v1.Manager.DeleteGrant:output_type -> google.protobuf.Empty
+	31, // 57: manager.v1.Manager.SearchAudit:output_type -> manager.v1.SearchAuditResponse
+	38, // [38:58] is the sub-list for method output_type
+	18, // [18:38] is the sub-list for method input_type
+	18, // [18:18] is the sub-list for extension type_name
+	18, // [18:18] is the sub-list for extension extendee
+	0,  // [0:18] is the sub-list for field type_name
 }
 
 func init() { file_manager_v1_manager_proto_init() }
@@ -2105,15 +2198,16 @@ func file_manager_v1_manager_proto_init() {
 	if File_manager_v1_manager_proto != nil {
 		return
 	}
-	file_manager_v1_manager_proto_msgTypes[18].OneofWrappers = []any{}
+	file_manager_v1_manager_proto_msgTypes[6].OneofWrappers = []any{}
 	file_manager_v1_manager_proto_msgTypes[19].OneofWrappers = []any{}
+	file_manager_v1_manager_proto_msgTypes[20].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_manager_v1_manager_proto_rawDesc), len(file_manager_v1_manager_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   29,
+			NumMessages:   30,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

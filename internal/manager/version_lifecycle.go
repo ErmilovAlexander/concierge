@@ -15,6 +15,7 @@ import (
 )
 
 const destroyVersionAction = "secret.version.destroy"
+const restoreVersionAction = "secret.version.restore"
 
 func (m *Manager) DeleteVersion(ctx context.Context, req *api.SecretVersionRequest) (*api.Version, error) {
 	return m.changeVersion(ctx, req, api.Role_ROLE_WRITER, "secret.version.delete",
@@ -22,7 +23,7 @@ func (m *Manager) DeleteVersion(ctx context.Context, req *api.SecretVersionReque
 }
 
 func (m *Manager) RestoreVersion(ctx context.Context, req *api.SecretVersionRequest) (*api.Version, error) {
-	return m.changeVersion(ctx, req, api.Role_ROLE_WRITER, "secret.version.restore", "deleted_at=NULL")
+	return m.changeVersion(ctx, req, api.Role_ROLE_WRITER, restoreVersionAction, "deleted_at=NULL")
 }
 
 func (m *Manager) DestroyVersion(ctx context.Context, req *api.SecretVersionRequest) (*api.Version, error) {
@@ -52,26 +53,26 @@ func (m *Manager) changeVersion(ctx context.Context, req *api.SecretVersionReque
 				return err
 			}
 			var generation uuid.UUID
-			var destroyed bool
-			err = tx.QueryRow(ctx, `SELECT kek_id,destroyed FROM secret_versions
-				WHERE secret_id=$1 AND version=$2 FOR UPDATE`, id, int64(req.Version)).Scan(&generation, &destroyed)
+			var destroyed, expired bool
+			err = tx.QueryRow(ctx, `SELECT kek_id,destroyed,coalesce(expires_at<=clock_timestamp(),false) FROM secret_versions
+				WHERE secret_id=$1 AND version=$2 FOR UPDATE`, id, int64(req.Version)).Scan(&generation, &destroyed, &expired)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return status.Error(codes.NotFound, "version not found")
 			}
 			if err != nil {
 				return err
 			}
-			if generation != keyID || (destroyed && action != destroyVersionAction) {
+			if generation != keyID || (destroyed && action != destroyVersionAction) || (expired && action == restoreVersionAction) {
 				return status.Error(codes.FailedPrecondition, "version lifecycle change is unavailable")
 			}
 			var created time.Time
 			var original int64
-			var deleted *time.Time
+			var deleted, expiry *time.Time
 			// Each update fragment is supplied by the three methods above.
 			err = tx.QueryRow(ctx, `UPDATE secret_versions SET `+change+`
 				WHERE secret_id=$1 AND version=$2
-				RETURNING created_at,coalesce(rolled_back_from,0),encryption_suite,deleted_at,destroyed`,
-				id, int64(req.Version)).Scan(&created, &original, &result.EncryptionSuite, &deleted, &result.Destroyed)
+				RETURNING created_at,coalesce(rolled_back_from,0),encryption_suite,deleted_at,destroyed,expires_at`,
+				id, int64(req.Version)).Scan(&created, &original, &result.EncryptionSuite, &deleted, &result.Destroyed, &expiry)
 			if err != nil {
 				return err
 			}
@@ -79,6 +80,7 @@ func (m *Manager) changeVersion(ctx context.Context, req *api.SecretVersionReque
 			if deleted != nil {
 				result.DeletedAt = timestamppb.New(*deleted)
 			}
+			result.ExpiresAt = optionalTimestamp(expiry)
 			return nil
 		})
 	})

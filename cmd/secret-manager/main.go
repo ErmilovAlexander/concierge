@@ -109,6 +109,9 @@ func serve(ctx context.Context) error {
 		if err != nil {
 			return errors.New("OIDC discovery or configuration failed")
 		}
+		if err := identities.OIDC.ConfigureGroups(os.Getenv("OIDC_GROUPS_CLAIM"), os.Getenv("OIDC_GROUPS_SCOPE")); err != nil {
+			return err
+		}
 	}
 	discovery, err := strconv.ParseBool(setting("KUBERNETES_NAMESPACE_DISCOVERY", "false"))
 	if err != nil {
@@ -150,12 +153,31 @@ func serve(ctx context.Context) error {
 	}
 	m := manager.New(pool, suite, kmsClient, admins, setting("AUDIT_SOURCE", "urn:secret-manager"), os.Stdout, registry, namespaces)
 	defer m.Close()
+	perIP, ipErr := strconv.Atoi(setting("API_RATE_PER_IP", "0"))
+	perIdentity, identityErr := strconv.Atoi(setting("API_RATE_PER_IDENTITY", "0"))
+	burst, burstErr := strconv.Atoi(setting("API_RATE_BURST", "20"))
+	if ipErr != nil || identityErr != nil || burstErr != nil {
+		return errors.New("API rates must be integers")
+	}
+	identities.Admission, err = auth.NewAdmission(os.Getenv("API_ALLOWED_CIDRS"), os.Getenv("API_TRUSTED_PROXIES"), perIP, perIdentity, burst)
+	if err != nil {
+		return err
+	}
+	identities.AuditReject = m.AuditSecurityRejection
+	if identities.OIDC != nil {
+		identities.OIDC.AuditReject = identities.AuditReject
+	}
 	if target := os.Getenv("AUDIT_SIEM_URL"); target != "" {
 		exporter, err := storage.NewAuditExporter(pool, target, os.Getenv("AUDIT_SIEM_CA_FILE"), os.Getenv("AUDIT_SIEM_TOKEN_FILE"), registry)
 		if err != nil {
 			return err
 		}
 		m.SetAuditDestination(exporter.Destination())
+		policy, err := manager.LoadAuditExportPolicy(os.Getenv("AUDIT_EXPORT_POLICY_FILE"))
+		if err != nil {
+			return err
+		}
+		m.SetAuditExportPolicy(policy)
 		exportDone := make(chan struct{})
 		go func() { defer close(exportDone); exporter.Run(ctx) }()
 		defer func() { cancel(); <-exportDone }()
@@ -328,7 +350,7 @@ func endpoint(ctx context.Context, service *manager.Manager, identities *auth.Au
 	engines.Routes(mux, service, func(handler http.Handler) http.Handler { return identities.HTTP(handler, spiffe) })
 	mux.Handle("/eso/", identities.HTTP(provider.ESO(service), spiffe))
 	if vaultCompat {
-		provider.Vault(mux, service, identities.Kube.ReviewToken, engines)
+		provider.Vault(mux, service, identities.VaultReview, engines)
 	}
 	if !spiffe {
 		mux.Handle("/", web.Handler())
@@ -341,7 +363,15 @@ func endpoint(ctx context.Context, service *manager.Manager, identities *auth.Au
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
-		if r.ProtoMajor == 2 && strings.HasPrefix(r.Header.Get("Content-Type"), "application/grpc") {
+		grpcRequest := r.ProtoMajor == 2 && strings.HasPrefix(r.Header.Get("Content-Type"), "application/grpc")
+		if identities.Admission != nil {
+			if err := identities.Admission.Request(r); err != nil {
+				service.AuditSecurityRejection(r.Context(), "source", err)
+				auth.RejectRequest(w, grpcRequest, err)
+				return
+			}
+		}
+		if grpcRequest {
 			rpc.ServeHTTP(w, r)
 			return
 		}

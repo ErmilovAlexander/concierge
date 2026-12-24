@@ -27,6 +27,9 @@ service Manager {
   rpc ListProjects(google.protobuf.Empty) returns (ListProjectsResponse) {
     option (google.api.http) = {get: "/v1/projects"};
   }
+  rpc SetProjectSuspension(SetProjectSuspensionRequest) returns (Project) {
+    option (google.api.http) = {put: "/v1/projects/{project_id}/suspension" body: "*"};
+  }
   rpc ListNamespaces(ListNamespacesRequest) returns (ListNamespacesResponse) {
     option (google.api.http) = {get: "/v1/namespaces"};
   }
@@ -64,7 +67,10 @@ service Manager {
     option (google.api.http) = {delete: "/v1/projects/{project_id}/grants" };
   }
   rpc SearchAudit(SearchAuditRequest) returns (SearchAuditResponse) {
-    option (google.api.http) = {get: "/v1/projects/{project_id}/audit"};
+    option (google.api.http) = {
+      get: "/v1/projects/{project_id}/audit"
+      additional_bindings {get: "/v1/system/audit"}
+    };
   }
 }
 
@@ -116,6 +122,11 @@ message Project {
   string name = 2;
   string environment = 3;
   string namespace = 4;
+  google.protobuf.Timestamp suspended_at = 5;
+}
+message SetProjectSuspensionRequest {
+  string project_id = 1;
+  optional bool suspended = 2;
 }
 message CreateProjectRequest { Project project = 1; }
 message ListProjectsResponse { repeated Project projects = 1; }
@@ -152,6 +163,7 @@ message Version {
   string encryption_suite = 4;
   google.protobuf.Timestamp deleted_at = 5;
   bool destroyed = 6;
+  google.protobuf.Timestamp expires_at = 7;
 }
 message SecretVersionRequest {
   string project_id = 1;
@@ -172,6 +184,7 @@ message WriteSecretRequest {
   string name = 2;
   bytes value = 3;
   optional uint64 expected_version = 4; // Zero means create only.
+  uint32 ttl_seconds = 5; // Zero means no expiration. Maximum is 2678400 seconds.
 }
 message RollbackRequest {
   string project_id = 1;

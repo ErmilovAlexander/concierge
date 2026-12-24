@@ -37,6 +37,13 @@ auditExport:
   url: https://siem.example.org/events
   caSecret: manager-siem-ca
   bearerSecret: manager-siem-token
+  policyConfigMap: manager-audit-policy
+admission:
+  allowedCIDRs: [192.0.2.0/24]
+  trustedProxies: [198.51.100.0/24]
+  ratePerIP: 50
+  ratePerIdentity: 20
+  burst: 60
 kms:
   enabled: true
   sidecar:
@@ -53,3 +60,5 @@ oidc:
   clientID: manager
   clientSecretRef: manager-oidc
   adminSubjects: [setup-admin]
+  groupsClaim: groups
+  groupsScope: groups

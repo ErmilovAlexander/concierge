@@ -12,11 +12,12 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/emptypb"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 func (m *Manager) CreateProject(ctx context.Context, req *api.CreateProjectRequest) (*api.Project, error) {
 	p := req.GetProject()
-	if p == nil || p.Id != "" || !ValidName(p.Name) || !ValidName(p.Environment) || !ValidName(p.Namespace) {
+	if p == nil || p.Id != "" || p.SuspendedAt != nil || !ValidName(p.Name) || !ValidName(p.Environment) || !ValidName(p.Namespace) {
 		return nil, status.Error(codes.InvalidArgument, "project, environment and namespace must be DNS labels")
 	}
 	id := uuid.New()
@@ -67,19 +68,23 @@ func (m *Manager) ListProjects(ctx context.Context, _ *emptypb.Empty) (*api.List
 	}
 	reply := &api.ListProjectsResponse{}
 	err := m.audited(ctx, uuid.Nil, auditData{Action: "project.list"}, func(tx pgx.Tx, _ *auditData) error {
-		rows, err := tx.Query(ctx, `SELECT p.id::text,p.name,p.environment,p.namespace FROM projects p
+		rows, err := tx.Query(ctx, `SELECT p.id::text,p.name,p.environment,p.namespace,p.suspended_at FROM projects p
 			WHERE $1 OR (($2='' OR p.namespace=$2) AND (
-				EXISTS (SELECT FROM project_grants g WHERE g.project_id=p.id AND g.principal=$3) OR
-				EXISTS (SELECT FROM path_grants g WHERE g.project_id=p.id AND g.principal=$3)))
-			ORDER BY p.name,p.environment,p.namespace`, m.IsAdmin(actor), actor.Namespace, actor.Principal)
+				EXISTS (SELECT FROM project_grants g WHERE g.project_id=p.id AND g.principal=ANY($3::text[])) OR
+				EXISTS (SELECT FROM path_grants g WHERE g.project_id=p.id AND g.principal=ANY($3::text[]))))
+			ORDER BY p.name,p.environment,p.namespace`, m.IsAdmin(actor), actor.Namespace, actor.principals())
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
 			item := &api.Project{}
-			if err := rows.Scan(&item.Id, &item.Name, &item.Environment, &item.Namespace); err != nil {
+			var suspended *time.Time
+			if err := rows.Scan(&item.Id, &item.Name, &item.Environment, &item.Namespace, &suspended); err != nil {
 				return err
+			}
+			if suspended != nil {
+				item.SuspendedAt = timestamppb.New(*suspended)
 			}
 			reply.Projects = append(reply.Projects, item)
 		}
@@ -156,9 +161,15 @@ func (m *Manager) DeleteGrant(ctx context.Context, req *api.DeleteGrantRequest) 
 }
 
 func (m *Manager) SearchAudit(ctx context.Context, req *api.SearchAuditRequest) (*api.SearchAuditResponse, error) {
-	id, err := projectID(req.ProjectId)
-	if err != nil {
-		return nil, err
+	var id uuid.UUID
+	var project any
+	if req.ProjectId != "" {
+		var err error
+		id, err = projectID(req.ProjectId)
+		if err != nil {
+			return nil, err
+		}
+		project = id
 	}
 	if req.Since != nil && !req.Since.IsValid() {
 		return nil, status.Error(codes.InvalidArgument, "invalid start time")
@@ -187,16 +198,22 @@ func (m *Manager) SearchAudit(ctx context.Context, req *api.SearchAuditRequest) 
 	}
 	reply := &api.SearchAuditResponse{}
 	page := limit(req.Limit)
-	err = m.audited(ctx, id, auditData{Action: "audit.search"}, func(tx pgx.Tx, _ *auditData) error {
-		if err := m.authorize(ctx, tx, id, api.Role_ROLE_ADMIN); err != nil {
+	err := m.audited(ctx, id, auditData{Action: "audit.search"}, func(tx pgx.Tx, _ *auditData) error {
+		var err error
+		if id == uuid.Nil {
+			err = m.admin(ctx)
+		} else {
+			err = m.authorize(ctx, tx, id, api.Role_ROLE_ADMIN)
+		}
+		if err != nil {
 			return err
 		}
-		rows, err := tx.Query(ctx, `SELECT recorded_at,event_id,event::text FROM audit_logs WHERE project_id=$1
+		rows, err := tx.Query(ctx, `SELECT recorded_at,event_id,event::text FROM audit_logs WHERE (($1::uuid IS NULL AND project_id IS NULL) OR project_id=$1)
 			AND ($2='' OR principal=$2) AND ($3='' OR action=$3) AND ($4='' OR secret_name=$4)
 			AND ($5='' OR outcome=$5) AND ($6::timestamptz IS NULL OR recorded_at >= $6)
 			AND ($7::timestamptz IS NULL OR (recorded_at,event_id) < ($7,$8))
 			ORDER BY recorded_at DESC,event_id DESC LIMIT $9`,
-			id, req.Principal, req.Action, req.Name, req.Outcome, since, cursorTime, cursorID, page+1)
+			project, req.Principal, req.Action, req.Name, req.Outcome, since, cursorTime, cursorID, page+1)
 		if err != nil {
 			return err
 		}

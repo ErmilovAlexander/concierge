@@ -47,6 +47,9 @@ func (m *Manager) IssueVaultSession(ctx context.Context, role string, jwt []byte
 		if err := m.authorizeVaultLogin(ctx, tx, project); err != nil {
 			return err
 		}
+		if err := ensureActiveProject(ctx, tx, project); err != nil {
+			return err
+		}
 		return m.withKey(ctx, tx, func(generation uuid.UUID, key []byte) error {
 			ciphertext, wrapped, err := m.suite.Encrypt(key, jwt, project, session, 1)
 			if err != nil {

@@ -9,7 +9,7 @@ test: ui
 	go test ./...
 
 build: ui
-	go build -mod=readonly -trimpath -o bin/ ./cmd/secret-manager
+	go build -mod=readonly -trimpath -o bin/ ./cmd/secret-manager ./cmd/conciergectl
 
 lint-chart:
 	helm lint chart

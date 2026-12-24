@@ -65,6 +65,8 @@ erDiagram
 
 ## 2. Сервер, доступ и наблюдаемость
 
+[CLI, ограничение доступа и правила эксплуатации](docs/operations.md).
+
 - **PostgreSQL.** `pgxpool` требует одну конечную точку с `sslmode=verify-full`. `goose` применяет встроенные миграции под PostgreSQL advisory lock. Операция работает в savepoint общей транзакции. Бэкенд фиксирует значение и CloudEvent одним коммитом. При отказе проверки операция откатывается до savepoint и результат записывается в аудит. При сбое вставки аудита значение клиенту не выдаётся и запись секрета не фиксируется. Проверки входного формата и ошибки аутентификации до вызова операции возвращаются на уровне API.
 - **RBAC.** `reader` читает, `writer` также записывает и откатывает, `admin` управляет доступом и читает аудит проекта. Для workload одновременно проверяются роль и точное совпадение namespace. Доступ получают идентификаторы `k8s:namespace:account`, `spiffe://trust-domain/ns/namespace/sa/account` и `oidc:subject`. OIDC-администраторы из `OIDC_ADMIN_SUBJECTS` создают проекты и управляют инициализацией.
 - **Kubernetes и SPIFFE.** TokenReview требует настроенную аудиторию и проверяет, что ответ относится к Kubernetes ServiceAccount. Для SPIRE задайте `SPIFFE_TRUST_DOMAIN` и `SPIFFE_ENDPOINT_SOCKET`. Дополнительный TLS-порт проверяет цепочку X.509-SVID и trust domain через SPIFFE Workload API. Используйте SPIRE registration entries с путём `/ns/<namespace>/sa/<serviceaccount>`. [TokenReview](https://kubernetes.io/docs/reference/access-authn-authz/authentication/) · [Go SPIFFE](https://pkg.go.dev/github.com/spiffe/go-spiffe/v2/spiffetls/tlsconfig)

@@ -2,6 +2,7 @@ package manager
 
 import (
 	"context"
+	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"io"
@@ -21,6 +22,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/emptypb"
 )
 
 func TestPostgresLifecycle(t *testing.T) {
@@ -313,6 +315,120 @@ func TestPostgresLifecycle(t *testing.T) {
 			time.Sleep(100 * time.Millisecond)
 		}
 		t.Fatal("accepted event was not removed from the outbox")
+	})
+	if t.Failed() {
+		return
+	}
+
+	t.Run("Group grant and project suspension across replicas", func(t *testing.T) {
+		group, ok := GroupPrincipal("Operations / Release")
+		if !ok {
+			t.Fatal("expected a valid group")
+		}
+		member := WithIdentity(ctx, Identity{Principal: "oidc:engineer", Groups: []string{group}})
+		if err := first.ChangePathGrant(admin, project.Id, PathGrant{Principal: group, Path: "kv/password", Role: "ROLE_READER"}, false); err != nil {
+			t.Fatal(err)
+		}
+		projects, err := second.ListProjects(member, &emptypb.Empty{})
+		if err != nil || len(projects.Projects) != 1 || projects.Projects[0].Id != project.Id {
+			t.Fatalf("group exact path project visibility: %v / %v", projects, err)
+		}
+		if _, err := read(second, member, 0); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := second.ReadSecret(member, &api.ReadSecretRequest{ProjectId: project.Id, Name: "different-path"}); status.Code(err) != codes.PermissionDenied {
+			t.Fatalf("group exact path escaped: %v", err)
+		}
+		suspended := true
+		toggle := &api.SetProjectSuspensionRequest{ProjectId: project.Id, Suspended: &suspended}
+		if _, err := first.SetProjectSuspension(member, toggle); status.Code(err) != codes.PermissionDenied {
+			t.Fatalf("ordinary reader changed suspension: %v", err)
+		}
+		if _, err := first.SetGrant(admin, &api.SetGrantRequest{ProjectId: project.Id, Grant: &api.Grant{Principal: group, Role: api.Role_ROLE_ADMIN}}); err != nil {
+			t.Fatal(err)
+		}
+		paused, err := first.SetProjectSuspension(member, toggle)
+		if err != nil || paused.SuspendedAt == nil {
+			t.Fatalf("project suspension by group admin: %v / %v", paused, err)
+		}
+		if _, err := read(second, workload, 0); status.Code(err) != codes.PermissionDenied {
+			t.Fatalf("another replica returned a suspended secret: %v", err)
+		}
+		if _, err := second.IssueVaultSession(workload, project.Id, []byte("fixture")); status.Code(err) != codes.PermissionDenied {
+			t.Fatalf("suspended project issued a Vault session: %v", err)
+		}
+		if _, err := second.SearchAudit(member, &api.SearchAuditRequest{ProjectId: project.Id}); err != nil {
+			t.Fatalf("audit access during suspension: %v", err)
+		}
+		if _, err := second.SearchAudit(member, &api.SearchAuditRequest{}); status.Code(err) != codes.PermissionDenied {
+			t.Fatalf("project group escalated to system audit: %v", err)
+		}
+		suspended = false
+		resumed, err := second.SetProjectSuspension(member, toggle)
+		if err != nil || resumed.SuspendedAt != nil {
+			t.Fatalf("resume: %v / %v", resumed, err)
+		}
+		if _, err := read(first, workload, 0); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("KV expiration and audit policy", func(t *testing.T) {
+		destination := "https://siem.example.invalid/events"
+		first.SetAuditDestination(destination)
+		first.SetAuditExportPolicy(AuditExportPolicy{
+			Detail: "minimal", IncludeProjects: []string{project.Id}, IncludeOutcomes: []string{"OK"},
+			IncludeActions: []string{"secret.write", "secret.read"}, ExcludeActions: []string{"secret.read"},
+		})
+		defer first.SetAuditDestination("")
+		defer first.SetAuditExportPolicy(AuditExportPolicy{})
+
+		version, err := first.WriteSecret(admin, &api.WriteSecretRequest{ProjectId: project.Id, Name: "short-lived", Value: []byte("fixture"), TtlSeconds: 30})
+		if err != nil || version.ExpiresAt == nil {
+			t.Fatalf("TTL write: %v / %v", version, err)
+		}
+		rolled, err := first.Rollback(admin, &api.RollbackRequest{ProjectId: project.Id, Name: "short-lived", Version: version.Number})
+		if err != nil || rolled.ExpiresAt == nil || !rolled.ExpiresAt.AsTime().Equal(version.ExpiresAt.AsTime()) {
+			t.Fatalf("rollback changed TTL: %v / %v", rolled, err)
+		}
+		shortRef := &api.ReadSecretRequest{ProjectId: project.Id, Name: "short-lived"}
+		if _, err := first.ReadSecret(workload, shortRef); err != nil {
+			t.Fatal(err)
+		}
+		var local, exported []byte
+		var queued, localRead int
+		if err := pool.QueryRow(ctx, `SELECT a.event,o.event FROM audit_outbox o JOIN audit_logs a ON a.event_id=o.id
+			WHERE o.destination=$1 AND a.action='secret.write'`, destination).Scan(&local, &exported); err != nil {
+			t.Fatal(err)
+		}
+		var source, target cloudEvent
+		if json.Unmarshal(local, &source) != nil || json.Unmarshal(exported, &target) != nil ||
+			source.Data.Principal != "oidc:test-admin" || source.Data.Name != "short-lived" || source.Data.Version != 1 ||
+			target.Data.Principal != "" || target.Data.Name != "" || target.Data.Version != 0 || target.ID != source.ID ||
+			target.Data.Project != project.Id || target.Data.Outcome != "OK" {
+			t.Fatalf("unexpected authoritative event or redacted export: %s / %s", local, exported)
+		}
+		if err := pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM audit_outbox WHERE destination=$1),
+			(SELECT count(*) FROM audit_logs WHERE project_id=$2 AND action='secret.read' AND secret_name='short-lived')`,
+			destination, project.Id).Scan(&queued, &localRead); err != nil || queued != 1 || localRead != 1 {
+			t.Fatalf("export exclusion changed local audit: %d / %d / %v", queued, localRead, err)
+		}
+		if _, err := pool.Exec(ctx, `UPDATE secret_versions v SET expires_at=clock_timestamp()-interval '1 second'
+			FROM secrets s WHERE v.secret_id=s.id AND s.project_id=$1 AND s.name='short-lived'`, project.Id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := second.ReadSecret(workload, shortRef); status.Code(err) != codes.NotFound {
+			t.Fatalf("expired version remained readable: %v", err)
+		}
+		if _, err := second.Rollback(admin, &api.RollbackRequest{ProjectId: project.Id, Name: shortRef.Name, Version: version.Number}); status.Code(err) != codes.NotFound {
+			t.Fatalf("expired version restored through rollback: %v", err)
+		}
+	})
+	t.Run("System audit records authentication rejection", func(t *testing.T) {
+		first.AuditSecurityRejection(ctx, "http", status.Error(codes.Unauthenticated, "private provider message"))
+		out, err := first.SearchAudit(admin, &api.SearchAuditRequest{Action: "security.reject.http", Outcome: "Unauthenticated"})
+		if err != nil || len(out.Events) != 1 || strings.Contains(out.Events[0].CloudeventJson, "private provider message") {
+			t.Fatalf("authentication audit response: %v / %v", out, err)
+		}
 	})
 	if t.Failed() {
 		return

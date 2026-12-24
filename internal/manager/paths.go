@@ -104,7 +104,7 @@ func (m *Manager) UseEngineInNamespace(ctx context.Context, rawID, path, action,
 		return err
 	}
 	return m.audited(ctx, id, auditData{Action: action, Name: path}, func(tx pgx.Tx, _ *auditData) error {
-		if err := m.authorizePath(ctx, tx, id, path, api.Role_ROLE_READER); err != nil {
+		if err := m.authorizeProject(ctx, tx, id, path, api.Role_ROLE_READER, action != "database.lease.revoke"); err != nil {
 			return err
 		}
 		if namespace != "" {

@@ -61,7 +61,7 @@ func (m *Manager) changeExternalCredential(ctx context.Context, rawID, path, bac
 		return err
 	}
 	return m.audited(ctx, project, auditData{Action: "external.lease." + action, Name: path}, func(tx pgx.Tx, _ *auditData) error {
-		if err := m.authorizePath(ctx, tx, project, path, api.Role_ROLE_READER); err != nil {
+		if err := m.authorizeProject(ctx, tx, project, path, api.Role_ROLE_READER, action != "revoke"); err != nil {
 			return err
 		}
 		return m.withKey(ctx, tx, func(_ uuid.UUID, _ []byte) error {

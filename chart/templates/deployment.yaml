@@ -79,6 +79,10 @@ spec:
               value: {{ .Values.oidc.shturvalCompat | quote }}
             - name: OIDC_ADMIN_SUBJECTS
               value: {{ required "at least one OIDC administrator subject is required" (join "," .Values.oidc.adminSubjects) | quote }}
+            - name: OIDC_GROUPS_CLAIM
+              value: {{ .Values.oidc.groupsClaim | quote }}
+            - name: OIDC_GROUPS_SCOPE
+              value: {{ .Values.oidc.groupsScope | quote }}
             {{- if .Values.oidc.clientSecretRef }}
             - name: OIDC_CLIENT_SECRET_FILE
               value: /etc/manager/oidc-client/client-secret
@@ -123,6 +127,10 @@ spec:
             {{- if .Values.auditExport.url }}
             - name: AUDIT_SIEM_URL
               value: {{ .Values.auditExport.url | quote }}
+            {{- if .Values.auditExport.policyConfigMap }}
+            - name: AUDIT_EXPORT_POLICY_FILE
+              value: /etc/manager/audit-policy/policy.json
+            {{- end }}
             {{- if .Values.auditExport.caSecret }}
             - {name: AUDIT_SIEM_CA_FILE, value: /etc/manager/audit-ca/ca.crt}
             {{- end }}
@@ -150,6 +158,16 @@ spec:
             - name: SPIFFE_ENDPOINT_SOCKET
               value: {{ printf "unix://%s" .Values.spiffe.socket | quote }}
             {{- end }}
+            - name: API_ALLOWED_CIDRS
+              value: {{ join "," .Values.admission.allowedCIDRs | quote }}
+            - name: API_TRUSTED_PROXIES
+              value: {{ join "," .Values.admission.trustedProxies | quote }}
+            - name: API_RATE_PER_IP
+              value: {{ .Values.admission.ratePerIP | quote }}
+            - name: API_RATE_PER_IDENTITY
+              value: {{ .Values.admission.ratePerIdentity | quote }}
+            - name: API_RATE_BURST
+              value: {{ .Values.admission.burst | quote }}
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -188,6 +206,9 @@ spec:
             {{- if and .Values.auditExport.url .Values.auditExport.bearerSecret }}
             - {name: audit-token, mountPath: /etc/manager/audit-token, readOnly: true}
             {{- end }}
+            {{- if and .Values.auditExport.url .Values.auditExport.policyConfigMap }}
+            - {name: audit-policy, mountPath: /etc/manager/audit-policy, readOnly: true}
+            {{- end }}
             {{- range $credentialEngines }}
             {{- if .config.secret }}
             - {name: {{ .name }}, mountPath: /etc/manager/{{ .name }}, readOnly: true}
@@ -212,6 +233,12 @@ spec:
         {{- list $plugin | toYaml | nindent 8 }}
         {{- end }}
       volumes:
+        {{- if and .Values.auditExport.url .Values.auditExport.policyConfigMap }}
+        - name: audit-policy
+          configMap:
+            name: {{ .Values.auditExport.policyConfigMap | quote }}
+            items: [{key: policy.json, path: policy.json}]
+        {{- end }}
         - name: tls
           secret:
             secretName: {{ required "tlsSecret is required" .Values.tlsSecret }}

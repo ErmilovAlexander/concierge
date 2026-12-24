@@ -160,7 +160,13 @@ function Dashboard({ session, run, pending, namespaceDiscovery }) {
     setProjects(result.projects);
     return result.projects;
   }
-  useEffect(() => { run(async () => { const rows = await loadProjects(); if (rows.length) setSelected(rows[0].id); }); }, []);
+  useEffect(() => { run(async () => {
+    const rows = await loadProjects();
+    if (rows.length) {
+      setSelected(rows[0].id);
+      setTab(rows[0].suspendedAt ? 'audit' : 'secrets');
+    }
+  }); }, []);
   function toggleCreate() {
     setCreate(!create);
     if (create || !namespaceDiscovery) return;
@@ -193,17 +199,28 @@ function Dashboard({ session, run, pending, namespaceDiscovery }) {
         <Action kind="primary" type="submit" disabled={pending || (namespaceDiscovery && !namespaces?.length)}>Создать</Action>
       </form>}
       <nav aria-label="Проекты">{projects.map(item => <button type="button" key={item.id} aria-pressed={item.id === selected} className={'project ' + (item.id === selected ? 'current' : '')}
-        onClick={() => { setSelected(item.id); setTab('secrets'); }}>
-        <strong>{item.name}</strong><small>{item.environment} / {item.namespace}</small>
+        onClick={() => { setSelected(item.id); setTab(item.suspendedAt ? 'audit' : 'secrets'); }}>
+        <strong>{item.name}</strong><small>{item.environment} / {item.namespace}{item.suspendedAt && ' · Приостановлен'}</small>
       </button>)}</nav>
     </aside>
     <main className="workspace">{project ? <>
       <div className="project-title"><div><p className="muted">{project.environment} / {project.namespace}</p><h1>{project.name}</h1></div>
-        <small title="Идентификатор проекта">{project.id}</small></div>
-      <nav className="tabs" aria-label="Разделы проекта">{tabs.map(([id, label]) => <button type="button" aria-pressed={tab === id} className={tab === id ? 'current' : ''} key={id}
+        <div><small title="Идентификатор проекта">{project.id}</small>
+          {session.admin && <Action disabled={pending} onClick={() => {
+            const suspended = !project.suspendedAt;
+            if (suspended && !window.confirm('Приостановить чтение и запись секретов проекта?')) return;
+            run(async () => {
+              await call('/v1/projects/' + selected + '/suspension', 'PUT', { suspended });
+              await loadProjects();
+              if (suspended) setTab('audit');
+            });
+          }}>{project.suspendedAt ? 'Возобновить' : 'Приостановить'}</Action>}
+        </div></div>
+      {project.suspendedAt && <p role="status">Проект приостановлен с {date(project.suspendedAt)}.</p>}
+      <nav className="tabs" aria-label="Разделы проекта">{tabs.filter(([id]) => !project.suspendedAt || id === 'grants' || id === 'audit').map(([id, label]) => <button type="button" aria-pressed={tab === id} className={tab === id ? 'current' : ''} key={id}
         onClick={() => setTab(id)}>{label}</button>)}</nav>
-      {tab === 'secrets' && <Secrets key={selected} project={selected} {...{ run, pending }} />}
-      {tab === 'engines' && <Engines key={selected} project={selected} {...{ run, pending }} />}
+      {!project.suspendedAt && tab === 'secrets' && <Secrets key={selected} project={selected} {...{ run, pending }} />}
+      {!project.suspendedAt && tab === 'engines' && <Engines key={selected} project={selected} {...{ run, pending }} />}
       {tab === 'grants' && <Grants key={selected} project={selected} {...{ run, pending }} />}
       {tab === 'audit' && <Audit key={selected} project={selected} {...{ run, pending }} />}
     </> : <h1>Выберите проект</h1>}</main>
@@ -254,6 +271,7 @@ function Secrets({ project, run, pending }) {
       run(async () => {
         await call(secretURL(project, data.get('name')) + '/value', 'PUT', {
           value: toBytes(data.get('value')), expectedVersion: active ? versions[0]?.number : '0',
+          ttlSeconds: Number(data.get('ttlSeconds')),
         });
         await load();
         await select(data.get('name'));
@@ -262,6 +280,7 @@ function Secrets({ project, run, pending }) {
     }}>
       <label>Имя<input name="name" defaultValue={active} readOnly={!!active} required pattern="[a-z0-9-]+" /></label>
       <label>Значение<textarea name="value" autoComplete="off" spellCheck="false" required /></label>
+      <label>Срок действия в секундах<input name="ttlSeconds" type="number" min="1" max="2678400" step="1" placeholder="Бессрочно" /></label>
       <Action kind="primary" type="submit" disabled={pending}>Сохранить версию</Action>
     </form>}
     <div className="split"><div className="panel list">
@@ -272,27 +291,30 @@ function Secrets({ project, run, pending }) {
     </div>
     {active && <div className="panel"><div className="section-head"><h3>{active}</h3>
       <Action onClick={() => { setShown(null); setEdit(true); }}>Новая версия</Action></div>
-      {versions.map((row, i) => <div className="version" key={row.number}>
+      {versions.map((row, i) => {
+        const expired = row.expiresAt && Date.parse(row.expiresAt) <= Date.now();
+        return <div className="version" key={row.number}>
         <span><strong>v{row.number}</strong> {date(row.createdAt)} <small>{row.encryptionSuite}</small> {row.rolledBackFrom !== '0' && <small>из v{row.rolledBackFrom}</small>}
-          {row.destroyed ? <small>Уничтожена</small> : row.deletedAt && <small>Удалена</small>}</span>
+          {row.destroyed ? <small>Уничтожена</small> : row.deletedAt && <small>Удалена</small>}
+          {row.expiresAt && <small>{expired ? 'Истекла' : 'Действует до'} {date(row.expiresAt)}</small>}</span>
         <div className="version-actions">
-        {!row.deletedAt && !row.destroyed && <Action onClick={() => run(async () => {
+        {!row.deletedAt && !row.destroyed && !expired && <Action onClick={() => run(async () => {
           if (shown?.number === row.number) { setShown(null); return; }
           const result = await call(secretURL(project, active) + '/value?version=' + row.number);
           let value;
           try { value = toText(result.value); } catch { value = 'Base64: ' + result.value; }
           setShown({ number: row.number, value });
         })}>{shown?.number === row.number ? 'Скрыть' : 'Показать'}</Action>}
-        {i !== 0 && !row.deletedAt && !row.destroyed && <Action onClick={() => run(async () => {
+        {i !== 0 && !row.deletedAt && !row.destroyed && !expired && <Action onClick={() => run(async () => {
           await call(secretURL(project, active) + '/rollback', 'POST', { version: row.number, expectedVersion: versions[0].number });
           await load(); await select(active);
         })}>Откатить</Action>}
-        {!row.destroyed && <Action disabled={pending} onClick={() => changeVersion(row, row.deletedAt ? 'restore' : 'delete')}>
+        {!row.destroyed && (!row.deletedAt || !expired) && <Action disabled={pending} onClick={() => changeVersion(row, row.deletedAt ? 'restore' : 'delete')}>
           {row.deletedAt ? 'Восстановить' : 'Удалить'}
         </Action>}
         {row.deletedAt && !row.destroyed && <Action disabled={pending} onClick={() => changeVersion(row, 'destroy')}>Уничтожить</Action>}
         </div>
-      </div>)}
+      </div>; })}
       {versionCursor !== '0' && <Action onClick={() => run(loadVersions)}>Ещё версии</Action>}
       {shown && <pre className="secret-value">{shown.value}</pre>}
     </div>}</div>

@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -32,6 +33,19 @@ type OIDC struct {
 	client         oauth2.Config
 	sessionCipher  cipher.AEAD
 	shturvalCompat bool
+	groupsClaim    string
+	AuditReject    func(context.Context, string, error)
+}
+
+func (o *OIDC) ConfigureGroups(claim, scope string) error {
+	if (claim == "" && scope != "") || len(claim) > 128 || len(scope) > 128 || strings.ContainsAny(claim+scope, " \t\r\n") {
+		return errors.New("invalid OIDC groups claim or scope")
+	}
+	o.groupsClaim = claim
+	if scope != "" && !slices.Contains(o.client.Scopes, scope) {
+		o.client.Scopes = append(o.client.Scopes, scope)
+	}
+	return nil
 }
 
 func ConnectOIDC(ctx context.Context, issuer, clientID, clientSecret, origin string, shturvalCompat bool) (*OIDC, error) {
@@ -87,7 +101,29 @@ func (o *OIDC) tokenIdentity(token *oidc.IDToken) (manager.Identity, error) {
 	if !manager.ValidPrincipal(principal) {
 		return manager.Identity{}, denied()
 	}
-	return manager.Identity{Principal: principal}, nil
+	identity := manager.Identity{Principal: principal}
+	if o.groupsClaim != "" {
+		var claims map[string]json.RawMessage
+		if token.Claims(&claims) != nil {
+			return manager.Identity{}, denied()
+		}
+		if raw, found := claims[o.groupsClaim]; found {
+			var names []string
+			if json.Unmarshal(raw, &names) != nil || len(names) > 32 {
+				return manager.Identity{}, denied()
+			}
+			for _, name := range names {
+				group, ok := manager.GroupPrincipal(name)
+				if !ok {
+					return manager.Identity{}, denied()
+				}
+				if !slices.Contains(identity.Groups, group) {
+					identity.Groups = append(identity.Groups, group)
+				}
+			}
+		}
+	}
+	return identity, nil
 }
 
 func (o *OIDC) session(r *http.Request) (manager.Identity, error) {
@@ -99,7 +135,11 @@ func (o *OIDC) session(r *http.Request) (manager.Identity, error) {
 		return manager.Identity{}, denied()
 	}
 	if o.sessionCipher != nil {
-		return decodeBrowserSession(o.sessionCipher, cookie.Value)
+		identity, err := decodeBrowserSession(o.sessionCipher, cookie.Value)
+		if o.groupsClaim == "" {
+			identity.Groups = nil
+		}
+		return identity, err
 	}
 	return o.identity(r.Context(), cookie.Value)
 }
@@ -116,6 +156,12 @@ func cookie(w http.ResponseWriter, name, value string, maxAge int, sameSite http
 }
 
 func (o *OIDC) Routes(mux *http.ServeMux, isAdmin func(manager.Identity) bool) {
+	reject := func(w http.ResponseWriter, r *http.Request, message string) {
+		if o.AuditReject != nil {
+			o.AuditReject(r.Context(), "oidc", denied())
+		}
+		http.Error(w, message, http.StatusUnauthorized)
+	}
 	mux.HandleFunc("GET /auth/login", func(w http.ResponseWriter, r *http.Request) {
 		state, nonce, verifier := randomState(), "", oauth2.GenerateVerifier()
 		options := []oauth2.AuthCodeOption{oauth2.S256ChallengeOption(verifier)}
@@ -130,22 +176,22 @@ func (o *OIDC) Routes(mux *http.ServeMux, isAdmin func(manager.Identity) bool) {
 		flow, err := r.Cookie(flowName)
 		cookie(w, flowName, "", -1, http.SameSiteLaxMode)
 		if err != nil {
-			http.Error(w, "OIDC login expired", http.StatusUnauthorized)
+			reject(w, r, "OIDC login expired")
 			return
 		}
 		pieces := strings.Split(flow.Value, ".")
 		if len(pieces) != 3 || subtle.ConstantTimeCompare([]byte(pieces[0]), []byte(r.URL.Query().Get("state"))) != 1 {
-			http.Error(w, "OIDC state mismatch", http.StatusUnauthorized)
+			reject(w, r, "OIDC state mismatch")
 			return
 		}
 		token, err := o.client.Exchange(r.Context(), r.URL.Query().Get("code"), oauth2.VerifierOption(pieces[2]))
 		if err != nil {
-			http.Error(w, "OIDC exchange failed", http.StatusUnauthorized)
+			reject(w, r, "OIDC exchange failed")
 			return
 		}
 		session, err := o.loginSession(r.Context(), token, pieces[1])
 		if err != nil || session == "" {
-			http.Error(w, "OIDC session invalid", http.StatusUnauthorized)
+			reject(w, r, "OIDC session invalid")
 			return
 		}
 		cookie(w, sessionName, session, 0, http.SameSiteLaxMode)

@@ -17,6 +17,7 @@ import (
 )
 
 const MaxSecretSize = 256 << 10
+const MaxSecretTTL = 31 * 24 * 60 * 60
 
 var namePattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
@@ -63,7 +64,7 @@ func (m *Manager) ListSecrets(ctx context.Context, req *api.ListSecretsRequest) 
 		if broad != nil {
 			var allowed bool
 			err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM projects p JOIN path_grants g ON p.id=g.project_id
-				WHERE p.id=$1 AND ($2='' OR p.namespace=$2) AND g.principal=$3)`, id, actor.Namespace, actor.Principal).Scan(&allowed)
+				WHERE p.id=$1 AND ($2='' OR p.namespace=$2) AND g.principal=ANY($3::text[]))`, id, actor.Namespace, actor.principals()).Scan(&allowed)
 			if err != nil {
 				return err
 			}
@@ -71,10 +72,13 @@ func (m *Manager) ListSecrets(ctx context.Context, req *api.ListSecretsRequest) 
 				return broad
 			}
 		}
+		if err := ensureActiveProject(ctx, tx, id); err != nil {
+			return err
+		}
 		rows, err := tx.Query(ctx, `SELECT name,current_version,updated_at FROM secrets s
 			WHERE project_id=$1 AND name>$2 AND ($4 OR EXISTS (SELECT FROM path_grants g
-				WHERE g.project_id=s.project_id AND g.principal=$5 AND g.path='kv/' || s.name))
-			ORDER BY name LIMIT $3`, id, req.AfterName, page+1, broad == nil, actor.Principal)
+				WHERE g.project_id=s.project_id AND g.principal=ANY($5::text[]) AND g.path='kv/' || s.name))
+			ORDER BY name LIMIT $3`, id, req.AfterName, page+1, broad == nil, actor.principals())
 		if err != nil {
 			return err
 		}
@@ -104,24 +108,25 @@ func getVersion(ctx context.Context, tx pgx.Tx, secretID uuid.UUID, requested ui
 	var encrypted, wrapped []byte
 	var suite string
 	var keyID uuid.UUID
-	var deleted *time.Time
-	var destroyed bool
-	err := tx.QueryRow(ctx, `SELECT version,created_at,coalesce(rolled_back_from,0),ciphertext,wrapped_dek,encryption_suite,kek_id,deleted_at,destroyed
+	var deleted, expiry *time.Time
+	var destroyed, expired bool
+	err := tx.QueryRow(ctx, `SELECT version,created_at,coalesce(rolled_back_from,0),ciphertext,wrapped_dek,encryption_suite,kek_id,deleted_at,destroyed,
+			expires_at,coalesce(expires_at<=clock_timestamp(),false)
 		FROM secret_versions WHERE secret_id=$1 AND version=$2`, secretID, int64(requested)).
-		Scan(&number, &stamp, &original, &encrypted, &wrapped, &suite, &keyID, &deleted, &destroyed)
+		Scan(&number, &stamp, &original, &encrypted, &wrapped, &suite, &keyID, &deleted, &destroyed, &expiry, &expired)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = status.Error(codes.NotFound, "version not found")
 	}
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	if deleted != nil || destroyed {
+	if deleted != nil || destroyed || expired {
 		return nil, nil, nil, status.Error(codes.NotFound, "version is unavailable")
 	}
 	if keyID != generation {
 		return nil, nil, nil, status.Error(codes.FailedPrecondition, "secret version requires a different master key generation")
 	}
-	return &api.Version{Number: uint64(number), CreatedAt: timestamppb.New(stamp), RolledBackFrom: uint64(original), EncryptionSuite: suite},
+	return &api.Version{Number: uint64(number), CreatedAt: timestamppb.New(stamp), RolledBackFrom: uint64(original), EncryptionSuite: suite, ExpiresAt: optionalTimestamp(expiry)},
 		encrypted, wrapped, nil
 }
 
@@ -183,17 +188,20 @@ func (m *Manager) WriteSecret(ctx context.Context, req *api.WriteSecretRequest) 
 	if len(req.Value) > MaxSecretSize {
 		return nil, status.Error(codes.InvalidArgument, "secret exceeds 256 KiB")
 	}
-	return m.update(ctx, req.ProjectId, req.Name, req.Value, req.ExpectedVersion, 0)
+	if req.TtlSeconds > MaxSecretTTL {
+		return nil, status.Error(codes.InvalidArgument, "secret TTL exceeds 31 days")
+	}
+	return m.update(ctx, req.ProjectId, req.Name, req.Value, req.ExpectedVersion, 0, req.TtlSeconds)
 }
 
 func (m *Manager) Rollback(ctx context.Context, req *api.RollbackRequest) (*api.Version, error) {
 	if req.Version == 0 || req.Version > math.MaxInt64 {
 		return nil, status.Error(codes.InvalidArgument, "rollback requires a valid version")
 	}
-	return m.update(ctx, req.ProjectId, req.Name, nil, req.ExpectedVersion, req.Version)
+	return m.update(ctx, req.ProjectId, req.Name, nil, req.ExpectedVersion, req.Version, 0)
 }
 
-func (m *Manager) update(ctx context.Context, rawID, name string, value []byte, expected *uint64, original uint64) (*api.Version, error) {
+func (m *Manager) update(ctx context.Context, rawID, name string, value []byte, expected *uint64, original uint64, ttl uint32) (*api.Version, error) {
 	project, err := secretRef(rawID, name)
 	if err != nil {
 		return nil, err
@@ -234,6 +242,7 @@ func (m *Manager) update(ctx context.Context, rawID, name string, value []byte, 
 				return status.Error(codes.ResourceExhausted, "version space exhausted")
 			}
 			plain := value
+			var sourceExpiry *time.Time
 			if original != 0 {
 				source, encrypted, wrapped, err := getVersion(ctx, tx, id, original, generation)
 				if err != nil {
@@ -244,6 +253,10 @@ func (m *Manager) update(ctx context.Context, rawID, name string, value []byte, 
 					return err
 				}
 				defer clear(plain)
+				if source.ExpiresAt != nil {
+					expires := source.ExpiresAt.AsTime()
+					sourceExpiry = &expires
+				}
 			}
 			number := current + 1
 			encrypted, wrapped, err := m.suite.Encrypt(key, plain, project, id, number)
@@ -251,14 +264,16 @@ func (m *Manager) update(ctx context.Context, rawID, name string, value []byte, 
 				return err
 			}
 			var stamp time.Time
-			err = tx.QueryRow(ctx, `INSERT INTO secret_versions(secret_id,version,ciphertext,wrapped_dek,rolled_back_from,encryption_suite,kek_id)
-				VALUES($1,$2,$3,$4,nullif($5,0),$6,$7) RETURNING created_at`,
-				id, int64(number), encrypted, wrapped, int64(original), string(m.suite), generation).Scan(&stamp)
+			var expiry *time.Time
+			err = tx.QueryRow(ctx, `INSERT INTO secret_versions(secret_id,version,ciphertext,wrapped_dek,rolled_back_from,encryption_suite,kek_id,expires_at)
+				VALUES($1,$2,$3,$4,nullif($5,0),$6,$7,coalesce($8::timestamptz,
+					CASE WHEN $9::integer>0 THEN clock_timestamp()+$9*interval '1 second' END))
+				RETURNING created_at,expires_at`, id, int64(number), encrypted, wrapped, int64(original), string(m.suite), generation, sourceExpiry, int32(ttl)).Scan(&stamp, &expiry)
 			if err != nil {
 				return err
 			}
 			_, err = tx.Exec(ctx, "UPDATE secrets SET current_version=$2,updated_at=$3 WHERE id=$1", id, int64(number), stamp)
-			reply = &api.Version{Number: number, CreatedAt: timestamppb.New(stamp), RolledBackFrom: original, EncryptionSuite: string(m.suite)}
+			reply = &api.Version{Number: number, CreatedAt: timestamppb.New(stamp), RolledBackFrom: original, EncryptionSuite: string(m.suite), ExpiresAt: optionalTimestamp(expiry)}
 			audit.Version = number
 			return err
 		})
@@ -287,7 +302,7 @@ func (m *Manager) ListVersions(ctx context.Context, req *api.SecretRef) (*api.Li
 		if err != nil {
 			return err
 		}
-		rows, err := tx.Query(ctx, `SELECT version,created_at,coalesce(rolled_back_from,0),encryption_suite,deleted_at,destroyed
+		rows, err := tx.Query(ctx, `SELECT version,created_at,coalesce(rolled_back_from,0),encryption_suite,deleted_at,destroyed,expires_at
 			FROM secret_versions WHERE secret_id=$1 AND ($2::bigint=0 OR version<$2)
 			ORDER BY version DESC LIMIT $3`, id, int64(req.BeforeVersion), page+1)
 		if err != nil {
@@ -297,16 +312,17 @@ func (m *Manager) ListVersions(ctx context.Context, req *api.SecretRef) (*api.Li
 		for rows.Next() {
 			var number, original int64
 			var stamp time.Time
-			var deleted *time.Time
+			var deleted, expiry *time.Time
 			var suite string
 			v := &api.Version{}
-			if err := rows.Scan(&number, &stamp, &original, &suite, &deleted, &v.Destroyed); err != nil {
+			if err := rows.Scan(&number, &stamp, &original, &suite, &deleted, &v.Destroyed, &expiry); err != nil {
 				return err
 			}
 			v.Number, v.CreatedAt, v.RolledBackFrom, v.EncryptionSuite = uint64(number), timestamppb.New(stamp), uint64(original), suite
 			if deleted != nil {
 				v.DeletedAt = timestamppb.New(*deleted)
 			}
+			v.ExpiresAt = optionalTimestamp(expiry)
 			reply.Versions = append(reply.Versions, v)
 		}
 		if len(reply.Versions) > page {
@@ -316,4 +332,11 @@ func (m *Manager) ListVersions(ctx context.Context, req *api.SecretRef) (*api.Li
 		return rows.Err()
 	})
 	return reply, err
+}
+
+func optionalTimestamp(value *time.Time) *timestamppb.Timestamp {
+	if value == nil {
+		return nil
+	}
+	return timestamppb.New(*value)
 }
