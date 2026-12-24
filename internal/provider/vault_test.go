@@ -77,12 +77,12 @@ func TestVaultStaticSecretPeriodicSync(t *testing.T) {
 	backend := &vaultFixture{version: 1, value: `{"password":"fixture-one","id":9007199254740993}`}
 	tokenValid := true
 	mux := http.NewServeMux()
-	Vault(mux, backend, func(_ context.Context, jwt string) (manager.Identity, error) {
+	vaultRoutes(mux, backend, func(_ context.Context, jwt string) (manager.Identity, error) {
 		if !tokenValid || jwt != vaultTestJWT {
 			return manager.Identity{}, status.Error(codes.Unauthenticated, "invalid service account")
 		}
 		return manager.Identity{Principal: vaultTestUser, Namespace: "team"}, nil
-	})
+	}, nil)
 	request := func(method, path, body string, want int) string {
 		t.Helper()
 		req := httptest.NewRequest(method, path, strings.NewReader(body))

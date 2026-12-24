@@ -111,7 +111,7 @@ erDiagram
 
 VSO получает токен Concierge на срок до пяти минут. Каждый запрос чтения повторно проверяет исходный ServiceAccount через Kubernetes TokenReview и применяет RBAC проекта. JSON-объект отдаётся как набор полей, текст как `value`, двоичные данные как `value_base64`. Период обновления задаёт `refreshAfter`. При запечатанном Concierge VSO получает ошибку чтения, последняя синхронизированная копия остаётся доступной в Kubernetes Secret. [KV v2 API](https://developer.hashicorp.com/vault/api-docs/secret/kv/kv-v2)
 
-Адаптер предназначен для `VaultConnection`, `VaultAuth` с методом Kubernetes и обычного периодического `VaultStaticSecret`. Динамические секреты, PKI, события Vault, Transit и Vault Enterprise namespaces выходят за пределы этого интерфейса.
+Адаптер поддерживает периодический `VaultStaticSecret` и `VaultDynamicSecret` для PostgreSQL. Для динамического ресурса задайте `mount: database`, `path: creds/readonly`, `revoke: true` и грант `database/readonly` на ServiceAccount. Проект берётся из Kubernetes-входа. Оператор получает логин с TTL, продлевает его через `sys/leases/renew` и отзывает через `sys/leases/revoke`. Подключите базу через `engines.leaseSecret` и `engines.leaseCASecret`. PKI через Vault API, события Vault и Enterprise namespaces пока отсутствуют. [Контракт Vault Secrets Operator](https://developer.hashicorp.com/vault/docs/deploy/kubernetes/vso/sources/vault)
 
 ### Выбор алгоритма
 
@@ -160,6 +160,17 @@ Ingress и Gateway направляют интерфейс, SSO и операц�
 Динамические движки используют REST Concierge. Адаптер Vault Secrets Operator обслуживает статические KV-запросы.
 
 Для [демонстрационного Job](deploy/engines-demo.yaml) создайте в тестовом проекте секреты `demo-visible` и `demo-private`. ServiceAccount `engines-demo` назначьте правила чтения только на `kv/demo-visible`, `database/readonly` и `pki/client`. Заполните ConfigMap `engines-demo-config` переменными `CONCIERGE_URL`, `CONCIERGE_CA=/trust/ca.crt`, `CONCIERGE_TOKEN_FILE=/identity/token`, `CERTIFICATE_CA=/verify/ca.crt`, `PROJECT_ID` и TLS-адресом тестовой БД в `APP_DATABASE_URL`. Публичный сертификат CA продублируйте в ConfigMap `engines-demo-client-ca`. После снятия паузы Job проверяет чтение и отказ по разным путям, подключение к таблице `rotation_probe`, продление и отзыв логина и цепочку клиентского сертификата. Результат доступен через `kubectl logs job/engines-demo`.
+
+## Transit, PKI и выдача токенов
+
+- **Transit.** `POST /v1/projects/<UUID>/transit/keys/<name>` создаёт AES-256-GCM ключ, `POST` с суффиксом `/rotate` выпускает новую версию. `POST /transit/encrypt/<name>` в проекте принимает `plaintext` в base64 и необязательный `key_version`. `POST /transit/decrypt/<name>` принимает `ciphertext` и возвращает base64-поле `plaintext`. Для операций нужны разные гранты `transit/encrypt/<name>` и `transit/decrypt/<name>`. Создание, просмотр метаданных и ротация доступны администратору проекта. При `vaultCompat.enabled` доступны те же пути под `/v1/transit` с `X-Vault-Token` и обёрткой `data` в ответе. Максимальный размер исходных данных 128 КиБ. Формат ответа Vault-совместимый. Перенос зашифрованных данных между Vault и Консьержкой не поддерживается. [Контракт HashiCorp Transit](https://developer.hashicorp.com/vault/api-docs/secret/transit)
+- **Отзыв PKI.** Задайте `engines.revocationOrigin` с публичным HTTPS-адресом выдающего сервиса. CA должен иметь `cRLSign` и Subject Key Identifier. Поддерживаются RSA и ECDSA. Новые сертификаты содержат ссылки на `/v1/pki/crl` и `/v1/pki/ocsp`. Администратор проекта отзывает их через `DELETE /v1/projects/<UUID>/pki/client/<serial>` с шестнадцатеричным серийным номером. Проверку CRL или OCSP должен включить потребитель сертификата. Сертификаты, выданные до появления реестра, получают OCSP-статус `unknown`.
+- **Kubernetes.** `POST /v1/projects/<UUID>/kubernetes/token` принимает `ttlSeconds` от 600 до 3600. Укажите целевой ServiceAccount, namespace и аудиторию в `engines.kubernetes`. Helm выдаёт право `serviceaccounts/token` на одну учётную запись. Проект должен быть в её namespace, а вызывающему нужен грант `kubernetes/token`. Выданный токен истекает по времени Kubernetes. Отдельный отзыв токена отсутствует.
+- **SSH.** `POST /v1/projects/<UUID>/ssh/sign` принимает `publicKey` Ed25519 в формате OpenSSH и `ttlSeconds` от 60 до 3600. Требуется грант `ssh/client`. `engines.sshCASecret` содержит выделенный Ed25519 CA, а `engines.sshPrincipal` определяет разрешённое имя входа. На принимающих серверах настройте `TrustedUserCAKeys` для этого CA. Сертификаты временные, индивидуальный отзыв SSH пока отсутствует.
+
+## Доставка аудита в SIEM
+
+`auditExport.url` включает доставку CloudEvents через HTTPS POST. При необходимости укажите `auditExport.caSecret` и `auditExport.bearerSecret`. Запись в очередь фиксируется в той же транзакции, что и запись аудита. После ответа `2xx` очередь считает событие принятым. При сетевой ошибке или другом статусе доставка повторяется. Настройте приёмник на ответ `2xx` после долговременной записи и дедупликацию по `Idempotency-Key`. При потере подтверждения одно событие может прийти повторно. Все реплики должны использовать один URL. Очередь старого URL сохраняется при смене получателя, для её выгрузки требуется запустить процесс с прежней настройкой.
 
 ## Сборка релиза
 

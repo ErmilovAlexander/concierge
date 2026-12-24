@@ -27,6 +27,10 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 - {path: /v1/system, type: Exact}
 - {path: /v1/system/initialize, type: Exact}
 - {path: /v1/system/confirm, type: Exact}
+{{- if and .Values.engines.issuerSecret .Values.engines.revocationOrigin }}
+- {path: /v1/pki/crl, type: Exact}
+- {path: /v1/pki/ocsp, type: Prefix}
+{{- end }}
 {{- if eq (int .Values.replicaCount) 1 }}
 - {path: /v1/system/unseal, type: Exact}
 {{- end }}

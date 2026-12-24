@@ -15,7 +15,7 @@ spec:
       labels: {{ include "secret-manager.selector" . | nindent 8 }}
     spec:
       serviceAccountName: {{ $name }}
-      automountServiceAccountToken: {{ or .Values.tokenReview.enabled .Values.namespaceDiscovery.enabled }}
+      automountServiceAccountToken: {{ or .Values.tokenReview.enabled .Values.namespaceDiscovery.enabled (not (empty .Values.engines.kubernetes.serviceAccount)) }}
       securityContext:
         seccompProfile: {type: RuntimeDefault}
         fsGroup: 65532
@@ -101,6 +101,33 @@ spec:
             {{- if .Values.engines.issuerSecret }}
             - {name: PKI_CA_CERT, value: /etc/manager/issuer/ca.crt}
             - {name: PKI_CA_KEY, value: /etc/manager/issuer/ca.key}
+            {{- with .Values.engines.revocationOrigin }}
+            - name: PKI_REVOCATION_ORIGIN
+              value: {{ . | quote }}
+            {{- end }}
+            {{- end }}
+            {{- if .Values.engines.sshCASecret }}
+            - {name: SSH_CA_KEY_FILE, value: /etc/manager/ssh/ssh-ca}
+            - name: SSH_PRINCIPAL
+              value: {{ required "engines.sshPrincipal is required" .Values.engines.sshPrincipal | quote }}
+            {{- end }}
+            {{- if .Values.engines.kubernetes.serviceAccount }}
+            - name: KUBERNETES_ENGINE_SERVICE_ACCOUNT
+              value: {{ .Values.engines.kubernetes.serviceAccount | quote }}
+            - name: KUBERNETES_ENGINE_NAMESPACE
+              value: {{ required "engines.kubernetes.namespace is required" .Values.engines.kubernetes.namespace | quote }}
+            - name: KUBERNETES_ENGINE_AUDIENCE
+              value: {{ required "engines.kubernetes.audience is required" .Values.engines.kubernetes.audience | quote }}
+            {{- end }}
+            {{- if .Values.auditExport.url }}
+            - name: AUDIT_SIEM_URL
+              value: {{ .Values.auditExport.url | quote }}
+            {{- if .Values.auditExport.caSecret }}
+            - {name: AUDIT_SIEM_CA_FILE, value: /etc/manager/audit-ca/ca.crt}
+            {{- end }}
+            {{- if .Values.auditExport.bearerSecret }}
+            - {name: AUDIT_SIEM_TOKEN_FILE, value: /etc/manager/audit-token/token}
+            {{- end }}
             {{- end }}
             {{- if .Values.kms.enabled }}
             - name: KMS_SOCKET
@@ -141,6 +168,15 @@ spec:
             {{- if .Values.engines.issuerSecret }}
             - {name: issuer, mountPath: /etc/manager/issuer, readOnly: true}
             {{- end }}
+            {{- if .Values.engines.sshCASecret }}
+            - {name: ssh, mountPath: /etc/manager/ssh, readOnly: true}
+            {{- end }}
+            {{- if and .Values.auditExport.url .Values.auditExport.caSecret }}
+            - {name: audit-ca, mountPath: /etc/manager/audit-ca, readOnly: true}
+            {{- end }}
+            {{- if and .Values.auditExport.url .Values.auditExport.bearerSecret }}
+            - {name: audit-token, mountPath: /etc/manager/audit-token, readOnly: true}
+            {{- end }}
             {{- if and .Values.oidc.issuer .Values.oidc.clientSecretRef }}
             - {name: oidc-client, mountPath: /etc/manager/oidc-client, readOnly: true}
             {{- end }}
@@ -177,6 +213,23 @@ spec:
         - name: issuer
           secret:
             secretName: {{ .Values.engines.issuerSecret | quote }}
+            defaultMode: 0440
+        {{- end }}
+        {{- if .Values.engines.sshCASecret }}
+        - name: ssh
+          secret:
+            secretName: {{ .Values.engines.sshCASecret | quote }}
+            defaultMode: 0440
+        {{- end }}
+        {{- if and .Values.auditExport.url .Values.auditExport.caSecret }}
+        - name: audit-ca
+          secret:
+            secretName: {{ .Values.auditExport.caSecret | quote }}
+        {{- end }}
+        {{- if and .Values.auditExport.url .Values.auditExport.bearerSecret }}
+        - name: audit-token
+          secret:
+            secretName: {{ .Values.auditExport.bearerSecret | quote }}
             defaultMode: 0440
         {{- end }}
         - name: pgca

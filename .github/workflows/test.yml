@@ -31,6 +31,19 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - run: make test
       - run: go vet ./...
+      - uses: azure/setup-helm@v4.3.0
+        with:
+          version: v3.20.2
+      - run: make lint-chart
+      - name: Install Vault Secrets Operator in an isolated cluster
+        shell: bash
+        run: |
+          go install sigs.k8s.io/kind@v0.33.0
+          "$(go env GOPATH)/bin/kind" create cluster --name concierge-vso --wait 120s
+          helm repo add hashicorp https://helm.releases.hashicorp.com
+          helm upgrade --install vault-secrets-operator hashicorp/vault-secrets-operator \
+            --version 1.6.2 --namespace vault-secrets-operator --create-namespace \
+            --wait --timeout 120s
       - name: Test PostgreSQL, replica recovery and backup restore
         shell: bash
         run: |
@@ -67,7 +80,10 @@ jobs:
             sleep 1
           done
           docker exec concierge-test-db psql -U postgres -v ON_ERROR_STOP=1 \
-            -c 'CREATE DATABASE manager_lifecycle' -c 'CREATE DATABASE manager_kms' -c 'CREATE DATABASE manager_restored'
+            -c 'CREATE DATABASE manager_lifecycle' -c 'CREATE DATABASE manager_kms' -c 'CREATE DATABASE manager_restored' \
+            -c 'CREATE DATABASE manager_vso' -c 'CREATE DATABASE manager_vso_leases' \
+            -c 'CREATE ROLE concierge_reader NOLOGIN' -c 'CREATE ROLE concierge_lease LOGIN'
+          docker exec -i concierge-test-db psql -U postgres -d manager_vso_leases -v ON_ERROR_STOP=1 < deploy/postgres-leases.sql
           # Use tools from the same Postgres image and expose only the test directory.
           mkdir "$tls/bin"
           for program in pg_dump pg_restore; do
@@ -84,7 +100,7 @@ jobs:
             MANAGER_KMS_TEST_DSN="$base/manager_kms?$tls_query" \
             MANAGER_RESTORE_TEST_DSN="$base/manager_restored?$tls_query" \
             go test -count=1 -v ./internal/manager
-      - uses: azure/setup-helm@v4.3.0
-        with:
-          version: v3.20.2
-      - run: make lint-chart
+          host_ip=$(docker network inspect kind --format '{{(index .IPAM.Config 0).Gateway}}')
+          VSO_TEST_IP="$host_ip" VSO_TEST_DSN="$base/manager_vso?$tls_query" \
+            VSO_LEASE_TEST_DSN="$base/manager_vso_leases?$tls_query" \
+            go test -run '^TestVSOWithLiveOperator$' -count=1 -v ./internal/provider

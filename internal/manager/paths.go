@@ -13,6 +13,8 @@ import (
 
 const DatabasePath = "database/readonly"
 const CertificatePath = "pki/client"
+const KubernetesTokenPath = "kubernetes/token"
+const SSHCertificatePath = "ssh/client"
 
 type PathGrant struct {
 	Path      string `json:"path"`
@@ -21,8 +23,15 @@ type PathGrant struct {
 }
 
 func validPath(path string) bool {
-	name, kv := strings.CutPrefix(path, "kv/")
-	return path == DatabasePath || path == CertificatePath || (kv && ValidName(name))
+	if path == DatabasePath || path == CertificatePath || path == KubernetesTokenPath || path == SSHCertificatePath {
+		return true
+	}
+	for _, prefix := range []string{"kv/", "transit/encrypt/", "transit/decrypt/"} {
+		if name, ok := strings.CutPrefix(path, prefix); ok {
+			return ValidName(name)
+		}
+	}
+	return false
 }
 
 func (m *Manager) PathGrants(ctx context.Context, rawID string) ([]PathGrant, error) {
@@ -83,6 +92,10 @@ func (m *Manager) ChangePathGrant(ctx context.Context, rawID string, grant PathG
 }
 
 func (m *Manager) UseEngine(ctx context.Context, rawID, path, action string, op func(context.Context) error) error {
+	return m.UseEngineInNamespace(ctx, rawID, path, action, "", op)
+}
+
+func (m *Manager) UseEngineInNamespace(ctx context.Context, rawID, path, action, namespace string, op func(context.Context) error) error {
 	id, err := projectID(rawID)
 	if err != nil {
 		return err
@@ -90,6 +103,15 @@ func (m *Manager) UseEngine(ctx context.Context, rawID, path, action string, op 
 	return m.audited(ctx, id, auditData{Action: action, Name: path}, func(tx pgx.Tx, _ *auditData) error {
 		if err := m.authorizePath(ctx, tx, id, path, api.Role_ROLE_READER); err != nil {
 			return err
+		}
+		if namespace != "" {
+			var assigned string
+			if err := tx.QueryRow(ctx, "SELECT namespace FROM projects WHERE id=$1 FOR SHARE", id).Scan(&assigned); err != nil {
+				return err
+			}
+			if assigned != namespace {
+				return status.Error(codes.PermissionDenied, "engine is configured for a different namespace")
+			}
 		}
 		return m.withKey(ctx, tx, func(_ uuid.UUID, _ []byte) error { return op(ctx) })
 	})

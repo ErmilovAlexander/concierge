@@ -35,6 +35,7 @@ type Kubernetes struct {
 	client            *http.Client
 	endpoint          string
 	namespaceEndpoint string
+	apiOrigin         string
 	token             string
 	Audience          string
 }
@@ -57,7 +58,7 @@ func InCluster(audience string) (*Kubernetes, error) {
 		TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
 	}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	address := "https://" + net.JoinHostPort(host, port)
-	return &Kubernetes{client: client, endpoint: address + "/apis/authentication.k8s.io/v1/tokenreviews",
+	return &Kubernetes{client: client, endpoint: address + "/apis/authentication.k8s.io/v1/tokenreviews", apiOrigin: address,
 		namespaceEndpoint: address + "/api/v1/namespaces", token: serviceAccount + "token", Audience: audience}, nil
 }
 

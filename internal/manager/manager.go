@@ -43,21 +43,22 @@ func Actor(ctx context.Context) Identity {
 
 type Manager struct {
 	api.UnimplementedManagerServer
-	db         *pgxpool.Pool
-	namespaces NamespaceSource
-	suite      seal.Suite
-	kms        seal.KMS
-	admins     map[string]bool
-	source     string
-	output     io.Writer
-	logMu      sync.Mutex
-	ops        *prometheus.CounterVec
-	keyMu      sync.RWMutex
-	key        []byte
-	keyID      uuid.UUID
-	shares     map[byte][]byte
-	partial    uuid.UUID
-	expires    time.Time
+	db               *pgxpool.Pool
+	namespaces       NamespaceSource
+	suite            seal.Suite
+	kms              seal.KMS
+	admins           map[string]bool
+	source           string
+	auditDestination string
+	output           io.Writer
+	logMu            sync.Mutex
+	ops              *prometheus.CounterVec
+	keyMu            sync.RWMutex
+	key              []byte
+	keyID            uuid.UUID
+	shares           map[byte][]byte
+	partial          uuid.UUID
+	expires          time.Time
 }
 
 func New(db *pgxpool.Pool, suite seal.Suite, kms seal.KMS, adminSubjects []string, auditSource string, output io.Writer,
@@ -76,6 +77,9 @@ func New(db *pgxpool.Pool, suite seal.Suite, kms seal.KMS, adminSubjects []strin
 }
 
 func (m *Manager) IsAdmin(actor Identity) bool { return m.admins[actor.Principal] }
+
+// SetAuditDestination is called once before the servers start handling requests.
+func (m *Manager) SetAuditDestination(destination string) { m.auditDestination = destination }
 
 func (m *Manager) admin(ctx context.Context) error {
 	if !m.IsAdmin(Actor(ctx)) {
@@ -193,7 +197,15 @@ func (m *Manager) audited(ctx context.Context, project uuid.UUID, audit auditDat
 	}
 	_, err = tx.Exec(ctx, `INSERT INTO audit_logs(recorded_at,event_id,project_id,principal,action,secret_name,outcome,event)
 		VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, now, id, projectID, audit.Principal, audit.Action, audit.Name, audit.Outcome, event)
-	if err != nil || tx.Commit(ctx) != nil {
+	if err != nil {
+		return unavailable()
+	}
+	if m.auditDestination != "" {
+		if _, err := tx.Exec(ctx, `INSERT INTO audit_outbox (id,destination,event) VALUES ($1,$2,$3)`, id, m.auditDestination, event); err != nil {
+			return unavailable()
+		}
+	}
+	if tx.Commit(ctx) != nil {
 		return unavailable()
 	}
 	m.ops.WithLabelValues(audit.Action, audit.Outcome).Inc()

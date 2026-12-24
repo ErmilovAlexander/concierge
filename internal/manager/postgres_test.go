@@ -2,12 +2,16 @@ package manager
 
 import (
 	"context"
+	"encoding/pem"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -153,8 +157,15 @@ func TestPostgresLifecycle(t *testing.T) {
 	if err := first.ChangePathGrant(admin, project.Id, PathGrant{Principal: Actor(databaseOnly).Principal, Path: DatabasePath, Role: "ROLE_READER"}, false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := second.IssueVaultSession(databaseOnly, project.Id, []byte("fixture")); status.Code(err) != codes.PermissionDenied {
-		t.Fatalf("database-only permission opened a Vault KV session: %v", err)
+	databaseSession, err := second.IssueVaultSession(databaseOnly, project.Id, []byte("fixture"))
+	if err != nil {
+		t.Fatalf("database-only permission could not open a Vault session: %v", err)
+	}
+	if _, err := second.ReadSecret(databaseOnly, &api.ReadSecretRequest{ProjectId: project.Id, Name: "password"}); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("database-only permission could read KV: %v", err)
+	}
+	if err := second.RevokeVaultSession(ctx, databaseSession.Token); err != nil {
+		t.Fatal(err)
 	}
 	// Force audit insertion to fail and check that the secret update rolls back.
 	if _, err := pool.Exec(ctx, "ALTER TABLE audit_logs ADD CONSTRAINT block_write CHECK (action <> 'secret.write') NOT VALID"); err != nil {
@@ -215,6 +226,93 @@ func TestPostgresLifecycle(t *testing.T) {
 		if err != nil || !removed {
 			t.Fatalf("destroyed payload retained: %v", err)
 		}
+	})
+	t.Run("transit rotation and scope", func(t *testing.T) {
+		const name = "payments"
+		if _, err := first.TransitKey(admin, project.Id, name, "create"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := second.TransitKey(admin, project.Id, name, "create"); err != nil {
+			t.Fatal(err)
+		}
+		for _, operation := range []string{"encrypt", "decrypt"} {
+			if err := first.ChangePathGrant(admin, project.Id, PathGrant{Principal: Actor(scoped).Principal,
+				Path: "transit/" + operation + "/" + name, Role: "ROLE_READER"}, false); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := first.TransitEncrypt(workload, project.Id, name, []byte("fixture"), 0); status.Code(err) != codes.PermissionDenied {
+			t.Fatalf("KV project reader can encrypt via Transit: %v", err)
+		}
+		v1, err := second.TransitEncrypt(scoped, project.Id, name, []byte("fixture"), 0)
+		if err != nil || !strings.HasPrefix(v1, "vault:v1:") {
+			t.Fatalf("encrypt v1: %v", err)
+		}
+		if twin, err := first.TransitEncrypt(scoped, project.Id, name, []byte("fixture"), 0); err != nil || twin == v1 {
+			t.Fatalf("fresh nonce: %v", err)
+		}
+		if rotated, err := first.TransitKey(admin, project.Id, name, "rotate"); err != nil || rotated.LatestVersion != 2 {
+			t.Fatalf("rotate: %v", err)
+		}
+		if v2, err := second.TransitEncrypt(scoped, project.Id, name, []byte("fixture"), 0); err != nil || !strings.HasPrefix(v2, "vault:v2:") {
+			t.Fatalf("new key version: %v", err)
+		}
+		if clear, err := first.TransitDecrypt(scoped, project.Id, name, v1); err != nil || string(clear) != "fixture" {
+			t.Fatalf("decrypt pre-rotation ciphertext: %v", err)
+		}
+		if _, err := first.TransitDecrypt(scoped, project.Id, name, strings.Replace(v1, "vault:v1:", "vault:v2:", 1)); status.Code(err) != codes.InvalidArgument {
+			t.Fatalf("substituted key version accepted: %v", err)
+		}
+	})
+	t.Run("audit export transaction", func(t *testing.T) {
+		var attempts atomic.Int32
+		collector := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost || r.Header.Get("Content-Type") != "application/cloudevents+json" || r.Header.Get("Idempotency-Key") == "" {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if attempts.Add(1) == 1 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		}))
+		defer collector.Close()
+		ca := filepath.Join(t.TempDir(), "collector.crt")
+		if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: collector.Certificate().Raw}), 0600); err != nil {
+			t.Fatal(err)
+		}
+		export, err := storage.NewAuditExporter(pool, collector.URL, ca, "", prometheus.NewRegistry())
+		if err != nil {
+			t.Fatal(err)
+		}
+		first.SetAuditDestination(export.Destination())
+		defer first.SetAuditDestination("")
+		if _, err := read(first, workload, 0); err != nil {
+			t.Fatal(err)
+		}
+		var matches int
+		err = pool.QueryRow(ctx, `SELECT count(*) FROM audit_outbox o JOIN audit_logs a ON a.event_id=o.id
+			WHERE o.destination=$1 AND o.event=a.event`, export.Destination()).Scan(&matches)
+		if err != nil || matches != 1 {
+			t.Fatalf("audit event and outbox disagree: %d / %v", matches, err)
+		}
+		exportCtx, stop := context.WithTimeout(ctx, 10*time.Second)
+		defer stop()
+		done := make(chan struct{})
+		go func() { defer close(done); export.Run(exportCtx) }()
+		defer func() { stop(); <-done }()
+		for exportCtx.Err() == nil {
+			var remaining bool
+			if err := pool.QueryRow(exportCtx, `SELECT EXISTS(SELECT 1 FROM audit_outbox WHERE destination=$1)`, export.Destination()).Scan(&remaining); err == nil && !remaining {
+				if attempts.Load() != 2 {
+					t.Fatalf("expected retry after rejection, got %d attempts", attempts.Load())
+				}
+				return
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		t.Fatal("accepted event was not removed from the outbox")
 	})
 	if t.Failed() {
 		return

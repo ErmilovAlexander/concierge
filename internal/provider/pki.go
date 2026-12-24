@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -14,6 +15,7 @@ import (
 	"errors"
 	"math/big"
 	"net/url"
+	"sync"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -21,9 +23,31 @@ import (
 )
 
 type Issuer struct {
-	cert  *x509.Certificate
-	chain []byte
-	key   crypto.Signer
+	cert             *x509.Certificate
+	chain            []byte
+	key              crypto.Signer
+	revocationOrigin string
+	crlMu            sync.Mutex
+	crlCache         cachedCRL
+}
+
+func (i *Issuer) fingerprint() [32]byte { return sha256.Sum256(i.cert.Raw) }
+
+func (i *Issuer) SetRevocationOrigin(origin string) error {
+	u, err := url.Parse(origin)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return errors.New("PKI revocation requires an HTTPS origin")
+	}
+	if i.cert.KeyUsage&x509.KeyUsageCRLSign == 0 || len(i.cert.SubjectKeyId) == 0 {
+		return errors.New("PKI revocation requires a CA with cRLSign and a subject key identifier")
+	}
+	switch i.key.Public().(type) {
+	case *rsa.PublicKey, *ecdsa.PublicKey:
+	default:
+		return errors.New("OCSP requires an RSA or ECDSA issuer")
+	}
+	i.revocationOrigin = origin
+	return nil
 }
 
 func LoadIssuer(certFile, keyFile string) (*Issuer, error) {
@@ -88,6 +112,10 @@ func (i *Issuer) issue(request string, ttl int, project, principal string) (cert
 		SerialNumber: serial, Subject: pkix.Name{CommonName: "Concierge client " + project},
 		NotBefore: now, NotAfter: expiry, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageDigitalSignature,
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, URIs: []*url.URL{boundIdentity},
+	}
+	if i.revocationOrigin != "" {
+		leaf.CRLDistributionPoints = []string{i.revocationOrigin + "/v1/pki/crl"}
+		leaf.OCSPServer = []string{i.revocationOrigin + "/v1/pki/ocsp"}
 	}
 	// Authorization controls the certificate identity. The CSR only supplies a public key.
 	der, err := x509.CreateCertificate(rand.Reader, leaf, i.cert, csr.PublicKey, i.key)

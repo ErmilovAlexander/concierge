@@ -115,8 +115,9 @@ func serve(ctx context.Context) error {
 		return errors.New("KUBERNETES_NAMESPACE_DISCOVERY must be a boolean")
 	}
 	audience := os.Getenv("KUBERNETES_AUDIENCE")
+	tokenTarget := os.Getenv("KUBERNETES_ENGINE_SERVICE_ACCOUNT")
 	var namespaces manager.NamespaceSource
-	if audience != "" || discovery {
+	if audience != "" || discovery || tokenTarget != "" {
 		identities.Kube, err = auth.InCluster(audience)
 		if err != nil {
 			return err
@@ -149,6 +150,16 @@ func serve(ctx context.Context) error {
 	}
 	m := manager.New(pool, suite, kmsClient, admins, setting("AUDIT_SOURCE", "urn:secret-manager"), os.Stdout, registry, namespaces)
 	defer m.Close()
+	if target := os.Getenv("AUDIT_SIEM_URL"); target != "" {
+		exporter, err := storage.NewAuditExporter(pool, target, os.Getenv("AUDIT_SIEM_CA_FILE"), os.Getenv("AUDIT_SIEM_TOKEN_FILE"), registry)
+		if err != nil {
+			return err
+		}
+		m.SetAuditDestination(exporter.Destination())
+		exportDone := make(chan struct{})
+		go func() { defer close(exportDone); exporter.Run(ctx) }()
+		defer func() { cancel(); <-exportDone }()
+	}
 	registry.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{
 		Name: "secret_manager_unsealed",
 		Help: "Whether the local replica has its master key in memory.",
@@ -181,6 +192,19 @@ func serve(ctx context.Context) error {
 
 	errs := make(chan error, 3)
 	var engines provider.Engines
+	if tokenTarget != "" {
+		engines.Kubernetes, err = provider.NewKubernetesEngine(identities.Kube, os.Getenv("KUBERNETES_ENGINE_NAMESPACE"),
+			tokenTarget, os.Getenv("KUBERNETES_ENGINE_AUDIENCE"))
+		if err != nil {
+			return err
+		}
+	}
+	if key := os.Getenv("SSH_CA_KEY_FILE"); key != "" {
+		engines.SSH, err = provider.LoadSSHIssuer(key, os.Getenv("SSH_PRINCIPAL"))
+		if err != nil {
+			return err
+		}
+	}
 	if path := os.Getenv("LEASE_DATABASE_DSN_FILE"); path != "" {
 		raw, err := os.ReadFile(path)
 		if err != nil {
@@ -198,6 +222,11 @@ func serve(ctx context.Context) error {
 		engines.Issuer, err = provider.LoadIssuer(cert, key)
 		if err != nil {
 			return err
+		}
+		if origin := os.Getenv("PKI_REVOCATION_ORIGIN"); origin != "" {
+			if err := engines.Issuer.SetRevocationOrigin(origin); err != nil {
+				return err
+			}
 		}
 	}
 	public, rpc, err := endpoint(ctx, m, identities, engines, false, vaultCompat)
@@ -278,7 +307,7 @@ func endpoint(ctx context.Context, service *manager.Manager, identities *auth.Au
 	engines.Routes(mux, service, func(handler http.Handler) http.Handler { return identities.HTTP(handler, spiffe) })
 	mux.Handle("/eso/", identities.HTTP(provider.ESO(service), spiffe))
 	if vaultCompat {
-		provider.Vault(mux, service, identities.Kube.ReviewToken)
+		provider.Vault(mux, service, identities.Kube.ReviewToken, engines)
 	}
 	if !spiffe {
 		mux.Handle("/", web.Handler())

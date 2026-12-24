@@ -21,8 +21,10 @@ import (
 )
 
 type Engines struct {
-	Database *pgxpool.Pool
-	Issuer   *Issuer
+	Database   *pgxpool.Pool
+	Issuer     *Issuer
+	Kubernetes *KubernetesEngine
+	SSH        *SSHIssuer
 }
 
 func OpenLeaseDatabase(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
@@ -56,7 +58,11 @@ func (e Engines) Sweep(ctx context.Context) {
 }
 
 func readBody(w http.ResponseWriter, r *http.Request, input any) error {
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 24<<10))
+	return readJSON(w, r, input, 24<<10)
+}
+
+func readJSON(w http.ResponseWriter, r *http.Request, input any, limit int64) error {
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(input); err != nil {
 		return status.Error(codes.InvalidArgument, "invalid request body")
@@ -98,8 +104,18 @@ func (e Engines) Routes(mux *http.ServeMux, m *manager.Manager, auth func(http.H
 		})
 	}
 	handle("GET /v1/engines", func(w http.ResponseWriter, _ *http.Request) {
-		writeResult(w, map[string]bool{"database": e.Database != nil, "pki": e.Issuer != nil}, nil)
+		writeResult(w, map[string]bool{"database": e.Database != nil, "pki": e.Issuer != nil, "transit": true,
+			"kubernetes": e.Kubernetes != nil, "ssh": e.SSH != nil}, nil)
 	})
+	if e.Kubernetes != nil {
+		handle("POST /v1/projects/{project}/kubernetes/token", e.Kubernetes.token(m))
+	}
+	if e.SSH != nil {
+		handle("POST /v1/projects/{project}/ssh/sign", e.SSH.sign(m))
+	}
+	transitRoutes("/v1/projects/{project}/transit", handle, m, func(r *http.Request) (context.Context, string, error) {
+		return r.Context(), r.PathValue("project"), nil
+	}, writeResult)
 	for prefix, action := range map[string]string{
 		"POST /v1/projects/{project}/database/leases":               "issue",
 		"POST /v1/projects/{project}/database/leases/{lease}/renew": "renew",
@@ -113,20 +129,31 @@ func (e Engines) Routes(mux *http.ServeMux, m *manager.Manager, auth func(http.H
 			TTL int    `json:"ttlSeconds"`
 		}
 		err := readBody(w, r, &request)
-		var result any
+		var result certificateResponse
 		project := r.PathValue("project")
 		if err == nil {
-			err = m.UseEngine(r.Context(), project, manager.CertificatePath, "pki.issue", func(ctx context.Context) error {
-				if e.Issuer == nil {
-					return status.Error(codes.FailedPrecondition, "certificate issuer disabled")
-				}
-				var err error
-				result, err = e.Issuer.issue(request.CSR, request.TTL, project, manager.Actor(ctx).Principal)
-				return err
-			})
+			if e.Issuer == nil {
+				err = status.Error(codes.FailedPrecondition, "certificate issuer disabled")
+			} else {
+				err = m.IssueCertificate(r.Context(), project, e.Issuer.fingerprint(), func() (manager.CertificateState, error) {
+					var err error
+					result, err = e.Issuer.issue(request.CSR, request.TTL, project, manager.Actor(r.Context()).Principal)
+					return manager.CertificateState{Serial: result.Serial, ExpiresAt: result.ExpiresAt}, err
+				})
+			}
 		}
 		writeResult(w, result, err)
 	})
+	if e.Issuer != nil {
+		handle("DELETE /v1/projects/{project}/pki/client/{serial}", func(w http.ResponseWriter, r *http.Request) {
+			writeResult(w, nil, m.RevokeCertificate(r.Context(), r.PathValue("project"), e.Issuer.fingerprint(), r.PathValue("serial")))
+		})
+		if e.Issuer.revocationOrigin != "" {
+			mux.HandleFunc("GET /v1/pki/crl", e.Issuer.crlHandler(m))
+			mux.HandleFunc("POST /v1/pki/ocsp", e.Issuer.ocspHandler(m))
+			mux.HandleFunc("GET /v1/pki/ocsp/{request...}", e.Issuer.ocspHandler(m))
+		}
+	}
 }
 
 type leaseResponse struct {
@@ -137,8 +164,6 @@ type leaseResponse struct {
 }
 
 func (e Engines) lease(w http.ResponseWriter, r *http.Request, m *manager.Manager, action string) {
-	ctx := r.Context()
-	project, principal := r.PathValue("project"), manager.Actor(ctx).Principal
 	var request struct {
 		TTL int `json:"ttlSeconds"`
 	}
@@ -147,18 +172,28 @@ func (e Engines) lease(w http.ResponseWriter, r *http.Request, m *manager.Manage
 			writeResult(w, nil, err)
 			return
 		}
-		if request.TTL < 5 || request.TTL > 900 {
-			writeResult(w, nil, status.Error(codes.InvalidArgument, "TTL must be between 5 and 900 seconds"))
-			return
-		}
 	}
-	id := uuid.New()
-	if action != "issue" {
+	reply, err := e.databaseLease(r.Context(), m, r.PathValue("project"), action, r.PathValue("lease"), request.TTL)
+	if action == "revoke" || err != nil {
+		writeResult(w, nil, err)
+		return
+	}
+	writeResult(w, reply, nil)
+}
+
+func (e Engines) databaseLease(ctx context.Context, m *manager.Manager, project, action, rawID string, ttl int) (leaseResponse, error) {
+	principal := manager.Actor(ctx).Principal
+	if action != "revoke" && (ttl < 5 || ttl > 900) {
+		return leaseResponse{}, status.Error(codes.InvalidArgument, "TTL must be between 5 and 900 seconds")
+	}
+	var id uuid.UUID
+	if action == "issue" {
+		id = uuid.New()
+	} else {
 		var err error
-		id, err = uuid.Parse(r.PathValue("lease"))
-		if err != nil || id == uuid.Nil {
-			writeResult(w, nil, status.Error(codes.InvalidArgument, "invalid lease id"))
-			return
+		id, err = uuid.Parse(rawID)
+		if err != nil || id == uuid.Nil || id.String() != rawID {
+			return leaseResponse{}, status.Error(codes.InvalidArgument, "invalid lease id")
 		}
 	}
 	reply := leaseResponse{ID: id.String()}
@@ -175,7 +210,7 @@ func (e Engines) lease(w http.ResponseWriter, r *http.Request, m *manager.Manage
 			reply.Password = base64.RawURLEncoding.EncodeToString(raw)
 			clear(raw)
 			err := e.Database.QueryRow(ctx, "SELECT username, expiry FROM concierge_leases.issue($1,$2::text::uuid,$3,$4,$5)",
-				id, project, principal, reply.Password, request.TTL).Scan(&reply.Username, &reply.ExpiresAt)
+				id, project, principal, reply.Password, ttl).Scan(&reply.Username, &reply.ExpiresAt)
 			var pg *pgconn.PgError
 			if errors.As(err, &pg) && pg.Code == "53400" {
 				return status.Error(codes.ResourceExhausted, "active lease limit reached")
@@ -184,7 +219,7 @@ func (e Engines) lease(w http.ResponseWriter, r *http.Request, m *manager.Manage
 		case "renew":
 			var expiry *time.Time
 			err := e.Database.QueryRow(ctx, "SELECT concierge_leases.renew($1,$2::text::uuid,$3,$4)",
-				id, project, principal, request.TTL).Scan(&expiry)
+				id, project, principal, ttl).Scan(&expiry)
 			if err != nil {
 				return leaseDBError(err)
 			}
@@ -209,14 +244,9 @@ func (e Engines) lease(w http.ResponseWriter, r *http.Request, m *manager.Manage
 			defer cancel()
 			_, _ = e.Database.Exec(cleanup, "SELECT concierge_leases.revoke($1,$2::text::uuid,$3)", id, project, principal)
 		}
-		writeResult(w, nil, err)
-		return
+		return leaseResponse{}, err
 	}
-	if action == "revoke" {
-		writeResult(w, nil, nil)
-		return
-	}
-	writeResult(w, reply, nil)
+	return reply, nil
 }
 
 func leaseDBError(err error) error {

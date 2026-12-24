@@ -47,6 +47,19 @@ engines:
   leaseCASecret: ""
   # Separate client certificate CA with keys ca.crt and ca.key.
   issuerSecret: ""
+  revocationOrigin: ""
+  # Secret with an Ed25519 OpenSSH CA key named ssh-ca.
+  sshCASecret: ""
+  sshPrincipal: ""
+  kubernetes:
+    namespace: ""
+    serviceAccount: ""
+    audience: ""
+auditExport:
+  url: ""
+  # Optional Secrets with keys ca.crt and token, respectively.
+  caSecret: ""
+  bearerSecret: ""
 database:
   secretName: secret-manager-postgres
   secretKey: uri

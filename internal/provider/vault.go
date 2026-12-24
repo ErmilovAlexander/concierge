@@ -29,9 +29,30 @@ type VaultBackend interface {
 
 type kubeReviewer func(context.Context, string) (manager.Identity, error)
 
-// Vault installs the Kubernetes login and read-only KV v2 routes used by VaultStaticSecret.
-func Vault(mux *http.ServeMux, backend VaultBackend, review kubeReviewer) {
-	v := &vaultAPI{backend: backend, review: review}
+// Vault installs the subset of API routes used by Vault Secrets Operator.
+func Vault(mux *http.ServeMux, service *manager.Manager, review kubeReviewer, engines Engines) {
+	var database vaultDatabaseLease
+	if engines.Database != nil {
+		database = func(ctx context.Context, project, action, lease string, ttl int) (leaseResponse, error) {
+			return engines.databaseLease(ctx, service, project, action, lease, ttl)
+		}
+	}
+	v := vaultRoutes(mux, service, review, database)
+	transitRoutes("/v1/transit", func(pattern string, fn http.HandlerFunc) { mux.Handle(pattern, v.wrap(fn)) }, service,
+		func(r *http.Request) (context.Context, string, error) {
+			ctx, session, err := v.session(r)
+			return ctx, session.Project, err
+		}, func(w http.ResponseWriter, reply any, err error) {
+			if err != nil {
+				vaultError(w, err)
+				return
+			}
+			vaultJSON(w, http.StatusOK, map[string]any{"data": reply})
+		})
+}
+
+func vaultRoutes(mux *http.ServeMux, backend VaultBackend, review kubeReviewer, database vaultDatabaseLease) *vaultAPI {
+	v := &vaultAPI{backend: backend, review: review, database: database}
 	mux.HandleFunc("GET /v1/sys/health", v.wrap(v.health))
 	mux.HandleFunc("GET /v1/sys/seal-status", v.wrap(v.sealStatus))
 	mux.HandleFunc("POST /v1/auth/kubernetes/login", v.wrap(v.login))
@@ -40,11 +61,20 @@ func Vault(mux *http.ServeMux, backend VaultBackend, review kubeReviewer) {
 	mux.HandleFunc("POST /v1/auth/token/revoke-self", v.wrap(v.revoke))
 	mux.HandleFunc("PUT /v1/auth/token/revoke-self", v.wrap(v.revoke))
 	mux.HandleFunc("GET /v1/kv/data/{project}/{secret}", v.wrap(v.read))
+	if database != nil {
+		mux.HandleFunc("GET /v1/database/creds/readonly", v.wrap(v.issueDatabaseLease))
+		for _, method := range []string{"POST", "PUT"} {
+			mux.HandleFunc(method+" /v1/sys/leases/renew", v.wrap(v.changeDatabaseLease("renew")))
+			mux.HandleFunc(method+" /v1/sys/leases/revoke", v.wrap(v.changeDatabaseLease("revoke")))
+		}
+	}
+	return v
 }
 
 type vaultAPI struct {
-	backend VaultBackend
-	review  kubeReviewer
+	backend  VaultBackend
+	review   kubeReviewer
+	database vaultDatabaseLease
 }
 
 func (v *vaultAPI) wrap(next func(http.ResponseWriter, *http.Request)) http.HandlerFunc {
@@ -74,6 +104,8 @@ func vaultError(w http.ResponseWriter, err error) {
 		code = http.StatusForbidden
 	case codes.NotFound:
 		code = http.StatusNotFound
+	case codes.ResourceExhausted:
+		code = http.StatusTooManyRequests
 	case codes.Unavailable, codes.FailedPrecondition:
 		code = http.StatusServiceUnavailable
 	}
