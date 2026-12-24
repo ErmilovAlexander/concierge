@@ -20,7 +20,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -37,6 +39,50 @@ import (
 const vsoNamespace = "concierge-vso-fixture"
 const vsoAudience = "concierge-vso-test"
 const vsoIdentity = "k8s:" + vsoNamespace + ":reader"
+
+func startVSOServiceProvider(t *testing.T) (map[string]*externalEngine, *atomic.Int32, *atomic.Bool) {
+	t.Helper()
+	var renewals atomic.Int32
+	var revoked atomic.Bool
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var input struct {
+			LeaseID  string    `json:"leaseId"`
+			Service  string    `json:"service"`
+			NotAfter time.Time `json:"notAfter"`
+		}
+		if r.Method != http.MethodPost || r.Header.Get("Authorization") != "Bearer fixture-auth" ||
+			json.NewDecoder(r.Body).Decode(&input) != nil || input.LeaseID == "" || input.Service != "example-api" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		switch r.URL.Path {
+		case "/issue":
+			vaultJSON(w, http.StatusCreated, serviceLeaseReply{Credentials: map[string]string{"token": "service-fixture-token"}, ExpiresAt: input.NotAfter})
+		case "/renew":
+			renewals.Add(1)
+			vaultJSON(w, http.StatusOK, serviceLeaseReply{ExpiresAt: input.NotAfter})
+		case "/revoke":
+			revoked.Store(true)
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(server.Close)
+	root := t.TempDir()
+	ca, config := filepath.Join(root, "ca.crt"), filepath.Join(root, "services.json")
+	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(config, []byte(fmt.Sprintf(`[{"name":"example-api","endpoint":%q,"token":"fixture-auth","renewable":true}]`, server.URL)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	services, err := LoadServiceEngines(config, ca)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return services, &renewals, &revoked
+}
 
 func vsoKubectl(ctx context.Context, data []byte, args ...string) ([]byte, error) {
 	command := exec.CommandContext(ctx, "kubectl", args...)
@@ -139,7 +185,7 @@ func TestVSOWithLiveOperator(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{"kv/operator-fixture", manager.DatabasePath} {
+	for _, path := range []string{"kv/operator-fixture", manager.DatabasePath, "credentials/example-api"} {
 		if err := m.ChangePathGrant(admin, project.Id, manager.PathGrant{Path: path, Principal: vsoIdentity, Role: "ROLE_READER"}, false); err != nil {
 			t.Fatal(err)
 		}
@@ -147,7 +193,8 @@ func TestVSOWithLiveOperator(t *testing.T) {
 	if _, err := m.WriteSecret(admin, &api.WriteSecretRequest{ProjectId: project.Id, Name: "operator-fixture", Value: []byte(`{"proof":"static-fixture"}`)}); err != nil {
 		t.Fatal(err)
 	}
-	engines := Engines{Database: leasePool}
+	services, genericRenewals, genericRevoked := startVSOServiceProvider(t)
+	engines := Engines{Database: leasePool, Services: services}
 	mux := http.NewServeMux()
 	Vault(mux, m, vsoTokenReview, engines)
 	address, ca := startVSOServer(t, gateway, mux)
@@ -199,6 +246,17 @@ spec:
   renewalPercent: 10
   revoke: true
   destination: {name: fixture-dynamic, create: true}
+---
+apiVersion: secrets.hashicorp.com/v1beta1
+kind: VaultDynamicSecret
+metadata: {name: fixture-api, namespace: %[1]s}
+spec:
+  vaultAuthRef: fixture
+  mount: dynamic
+  path: creds/example-api
+  renewalPercent: 10
+  revoke: true
+  destination: {name: fixture-api, create: true}
 `, vsoNamespace, base64.StdEncoding.EncodeToString(ca), address, project.Id, vsoAudience)
 	if _, err := vsoKubectl(ctx, []byte(manifest), "apply", "-f", "-"); err != nil {
 		if failure, ok := err.(*exec.ExitError); ok {
@@ -250,4 +308,12 @@ spec:
 		var allowed bool
 		return leasePool.QueryRow(ctx, "SELECT rolcanlogin FROM pg_roles WHERE rolname=$1", username).Scan(&allowed) == nil && !allowed
 	})
+	vsoEventually(t, ctx, "sync a token from the generic credential service", func() bool {
+		return string(read("fixture-api")["token"]) == "service-fixture-token"
+	})
+	vsoEventually(t, ctx, "renew the generic service lease", func() bool { return genericRenewals.Load() > 0 })
+	if _, err := vsoKubectl(ctx, nil, "-n", vsoNamespace, "delete", "vaultdynamicsecret", "fixture-api", "--wait=false"); err != nil {
+		t.Fatal(err)
+	}
+	vsoEventually(t, ctx, "revoke the generic service lease", genericRevoked.Load)
 }

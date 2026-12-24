@@ -105,3 +105,9 @@ jobs:
           VSO_TEST_IP="$host_ip" VSO_TEST_DSN="$base/manager_vso?$tls_query" \
             VSO_LEASE_TEST_DSN="$base/manager_vso_leases?$tls_query" \
             go test -run '^TestVSOWithLiveOperator$' -count=1 -v ./internal/provider
+      - name: Test OpenLDAP and MySQL credential engines
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends slapd ldap-utils
+          bash scripts/test-external-engines.sh

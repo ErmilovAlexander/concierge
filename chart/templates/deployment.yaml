@@ -1,5 +1,6 @@
 {{- $name := include "secret-manager.fullname" . -}}
 {{- $db := include "secret-manager.cnpg" . -}}
+{{- $credentialEngines := list (dict "name" "services" "env" "SERVICE_CREDENTIALS" "config" .Values.engines.services) (dict "name" "ldap" "env" "LDAP_CREDENTIALS" "config" .Values.engines.ldap) (dict "name" "mysql" "env" "MYSQL_CREDENTIALS" "config" .Values.engines.mysql) -}}
 {{- if not (has .Values.encryptionSuite (list "aes-256-gcm" "kuznyechik-mgm")) -}}{{ fail "invalid encryptionSuite" }}{{- end -}}
 {{- if and .Values.vaultCompat.enabled (not .Values.tokenReview.enabled) -}}{{ fail "vaultCompat requires tokenReview" }}{{- end -}}
 apiVersion: apps/v1
@@ -129,6 +130,16 @@ spec:
             - {name: AUDIT_SIEM_TOKEN_FILE, value: /etc/manager/audit-token/token}
             {{- end }}
             {{- end }}
+            {{- range $credentialEngines }}
+            {{- if .config.secret }}
+            - name: {{ .env }}_CONFIG_FILE
+              value: /etc/manager/{{ .name }}/config.json
+            {{- if .config.privateCA }}
+            - name: {{ .env }}_CA_FILE
+              value: /etc/manager/{{ .name }}/ca.crt
+            {{- end }}
+            {{- end }}
+            {{- end }}
             {{- if .Values.kms.enabled }}
             - name: KMS_SOCKET
               value: {{ .Values.kms.socket | quote }}
@@ -176,6 +187,11 @@ spec:
             {{- end }}
             {{- if and .Values.auditExport.url .Values.auditExport.bearerSecret }}
             - {name: audit-token, mountPath: /etc/manager/audit-token, readOnly: true}
+            {{- end }}
+            {{- range $credentialEngines }}
+            {{- if .config.secret }}
+            - {name: {{ .name }}, mountPath: /etc/manager/{{ .name }}, readOnly: true}
+            {{- end }}
             {{- end }}
             {{- if and .Values.oidc.issuer .Values.oidc.clientSecretRef }}
             - {name: oidc-client, mountPath: /etc/manager/oidc-client, readOnly: true}
@@ -231,6 +247,14 @@ spec:
           secret:
             secretName: {{ .Values.auditExport.bearerSecret | quote }}
             defaultMode: 0440
+        {{- end }}
+        {{- range $credentialEngines }}
+        {{- if .config.secret }}
+        - name: {{ .name }}
+          secret:
+            secretName: {{ .config.secret | quote }}
+            defaultMode: 0440
+        {{- end }}
         {{- end }}
         - name: pgca
           secret:

@@ -55,6 +55,10 @@ engines:
     namespace: ""
     serviceAccount: ""
     audience: ""
+  # Secrets contain config.json and, when privateCA is true, ca.crt.
+  services: {secret: "", privateCA: false}
+  ldap: {secret: "", privateCA: false}
+  mysql: {secret: "", privateCA: false}
 auditExport:
   url: ""
   # Optional Secrets with keys ca.crt and token, respectively.

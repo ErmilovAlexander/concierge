@@ -77,7 +77,8 @@ func (m *Manager) authorizeVaultLogin(ctx context.Context, tx pgx.Tx, project uu
 	actor := Actor(ctx)
 	var hasPath int
 	err = tx.QueryRow(ctx, `SELECT 1 FROM path_grants g JOIN projects p ON p.id=g.project_id
-		WHERE g.project_id=$1 AND p.namespace=$2 AND g.principal=$3 AND (g.path LIKE 'kv/%' OR g.path LIKE 'transit/%' OR g.path=$4)
+		WHERE g.project_id=$1 AND p.namespace=$2 AND g.principal=$3
+		  AND (g.path LIKE 'kv/%' OR g.path LIKE 'transit/%' OR g.path LIKE 'credentials/%' OR g.path=$4)
 		LIMIT 1 FOR SHARE OF g`, project, actor.Namespace, actor.Principal, DatabasePath).Scan(&hasPath)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return status.Error(codes.PermissionDenied, "project access denied")

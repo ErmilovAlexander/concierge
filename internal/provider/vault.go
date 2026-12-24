@@ -38,6 +38,10 @@ func Vault(mux *http.ServeMux, service *manager.Manager, review kubeReviewer, en
 		}
 	}
 	v := vaultRoutes(mux, service, review, database)
+	v.manager, v.services = service, engines.Services
+	if len(v.services) != 0 {
+		mux.HandleFunc("GET /v1/dynamic/creds/{service}", v.wrap(v.issueServiceLease))
+	}
 	transitRoutes("/v1/transit", func(pattern string, fn http.HandlerFunc) { mux.Handle(pattern, v.wrap(fn)) }, service,
 		func(r *http.Request) (context.Context, string, error) {
 			ctx, session, err := v.session(r)
@@ -63,10 +67,10 @@ func vaultRoutes(mux *http.ServeMux, backend VaultBackend, review kubeReviewer, 
 	mux.HandleFunc("GET /v1/kv/data/{project}/{secret}", v.wrap(v.read))
 	if database != nil {
 		mux.HandleFunc("GET /v1/database/creds/readonly", v.wrap(v.issueDatabaseLease))
-		for _, method := range []string{"POST", "PUT"} {
-			mux.HandleFunc(method+" /v1/sys/leases/renew", v.wrap(v.changeDatabaseLease("renew")))
-			mux.HandleFunc(method+" /v1/sys/leases/revoke", v.wrap(v.changeDatabaseLease("revoke")))
-		}
+	}
+	for _, method := range []string{"POST", "PUT"} {
+		mux.HandleFunc(method+" /v1/sys/leases/renew", v.wrap(v.changeLease("renew")))
+		mux.HandleFunc(method+" /v1/sys/leases/revoke", v.wrap(v.changeLease("revoke")))
 	}
 	return v
 }
@@ -75,6 +79,8 @@ type vaultAPI struct {
 	backend  VaultBackend
 	review   kubeReviewer
 	database vaultDatabaseLease
+	manager  *manager.Manager
+	services map[string]*externalEngine
 }
 
 func (v *vaultAPI) wrap(next func(http.ResponseWriter, *http.Request)) http.HandlerFunc {

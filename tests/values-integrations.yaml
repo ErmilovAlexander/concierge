@@ -21,6 +21,22 @@ metrics:
 encryptionSuite: kuznyechik-mgm
 vaultCompat:
   enabled: true
+engines:
+  issuerSecret: manager-issuer
+  revocationOrigin: https://manager.example.org
+  sshCASecret: manager-ssh-ca
+  sshPrincipal: deploy
+  kubernetes:
+    namespace: workload
+    serviceAccount: token-target
+    audience: workload-api
+  services: {secret: manager-services, privateCA: true}
+  ldap: {secret: manager-directory, privateCA: true}
+  mysql: {secret: manager-mysql, privateCA: true}
+auditExport:
+  url: https://siem.example.org/events
+  caSecret: manager-siem-ca
+  bearerSecret: manager-siem-token
 kms:
   enabled: true
   sidecar:

@@ -192,6 +192,27 @@ func serve(ctx context.Context) error {
 
 	errs := make(chan error, 3)
 	var engines provider.Engines
+	if path := os.Getenv("SERVICE_CREDENTIALS_CONFIG_FILE"); path != "" {
+		engines.Services, err = provider.LoadServiceEngines(path, os.Getenv("SERVICE_CREDENTIALS_CA_FILE"))
+		if err != nil {
+			return err
+		}
+	}
+	if path := os.Getenv("LDAP_CREDENTIALS_CONFIG_FILE"); path != "" {
+		engines.LDAP, err = provider.LoadLDAPEngine(path, os.Getenv("LDAP_CREDENTIALS_CA_FILE"))
+		if err != nil {
+			return err
+		}
+	}
+	if path := os.Getenv("MYSQL_CREDENTIALS_CONFIG_FILE"); path != "" {
+		var closeDB func() error
+		engines.MySQL, closeDB, err = provider.LoadMySQLEngine(path, os.Getenv("MYSQL_CREDENTIALS_CA_FILE"))
+		if err != nil {
+			return err
+		}
+		defer closeDB()
+	}
+	engines.RunExternalCleanup(ctx, m)
 	if tokenTarget != "" {
 		engines.Kubernetes, err = provider.NewKubernetesEngine(identities.Kube, os.Getenv("KUBERNETES_ENGINE_NAMESPACE"),
 			tokenTarget, os.Getenv("KUBERNETES_ENGINE_AUDIENCE"))

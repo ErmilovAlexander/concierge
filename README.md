@@ -111,7 +111,7 @@ erDiagram
 
 VSO получает токен Concierge на срок до пяти минут. Каждый запрос чтения повторно проверяет исходный ServiceAccount через Kubernetes TokenReview и применяет RBAC проекта. JSON-объект отдаётся как набор полей, текст как `value`, двоичные данные как `value_base64`. Период обновления задаёт `refreshAfter`. При запечатанном Concierge VSO получает ошибку чтения, последняя синхронизированная копия остаётся доступной в Kubernetes Secret. [KV v2 API](https://developer.hashicorp.com/vault/api-docs/secret/kv/kv-v2)
 
-Адаптер поддерживает периодический `VaultStaticSecret` и `VaultDynamicSecret` для PostgreSQL. Для динамического ресурса задайте `mount: database`, `path: creds/readonly`, `revoke: true` и грант `database/readonly` на ServiceAccount. Проект берётся из Kubernetes-входа. Оператор получает логин с TTL, продлевает его через `sys/leases/renew` и отзывает через `sys/leases/revoke`. Подключите базу через `engines.leaseSecret` и `engines.leaseCASecret`. PKI через Vault API, события Vault и Enterprise namespaces пока отсутствуют. [Контракт Vault Secrets Operator](https://developer.hashicorp.com/vault/docs/deploy/kubernetes/vso/sources/vault)
+Адаптер поддерживает `VaultStaticSecret` и `VaultDynamicSecret`. Для подключаемого сервиса задайте `mount: dynamic`, `path: creds/<service>`, `revoke: true` и грант `credentials/<service>` на ServiceAccount. Для встроенной роли PostgreSQL используются `mount: database`, `path: creds/readonly` и грант `database/readonly`. Проект берётся из Kubernetes-входа. Оператор получает учётные данные с TTL, при поддержке продлевает их через `sys/leases/renew` и отзывает через `sys/leases/revoke`. [Пример VaultDynamicSecret](deploy/vault-dynamic-secret.yaml), [контракт VSO](https://developer.hashicorp.com/vault/docs/deploy/kubernetes/vso/sources/vault)
 
 ### Выбор алгоритма
 
@@ -171,6 +171,23 @@ Ingress и Gateway направляют интерфейс, SSO и операц�
 ## Доставка аудита в SIEM
 
 `auditExport.url` включает доставку CloudEvents через HTTPS POST. При необходимости укажите `auditExport.caSecret` и `auditExport.bearerSecret`. Запись в очередь фиксируется в той же транзакции, что и запись аудита. После ответа `2xx` очередь считает событие принятым. При сетевой ошибке или другом статусе доставка повторяется. Настройте приёмник на ответ `2xx` после долговременной записи и дедупликацию по `Idempotency-Key`. При потере подтверждения одно событие может прийти повторно. Все реплики должны использовать один URL. Очередь старого URL сохраняется при смене получателя, для её выгрузки требуется запустить процесс с прежней настройкой.
+
+## Временные учётные данные внешних сервисов
+
+`engines.services.secret` содержит `config.json` со списком HTTPS-провайдеров. У каждой записи есть `name`, `endpoint`, `renewable` и необязательный `token` для аутентификации Консьержки у провайдера. Укажите `engines.services.privateCA: true`, чтобы использовать `ca.crt` из того же Secret. Провайдер получает запросы только по настроенному адресу.
+
+| Операция провайдера | Запрос | Успешный ответ |
+|---|---|---|
+| `POST /issue` | `leaseId`, `service`, `ttlSeconds`, `notAfter` | `200` или `201` с `credentials` как объектом строковых полей и `expiresAt` в RFC 3339 |
+| `POST /renew` | `leaseId`, `service`, `ttlSeconds`, `notAfter` | `200` с новым `expiresAt` |
+| `POST /revoke` | `leaseId`, `service` | `204`, `200` или `404`, если аренда уже отсутствует |
+
+Провайдер должен сам обеспечить истечение учётных данных к `notAfter` и обрабатывать повторные запросы выдачи и отзыва для одного `leaseId`. Консьержка связывает аренду с проектом и вызывающей личностью, хранит срок и идентификатор. Нативный API доступен под `/v1/projects/<UUID>/credentials/<service>/leases` и использует грант `credentials/<service>`. Продление выполняется через `POST /<lease>/renew`, отзыв через `DELETE /<lease>`. Для операторов Kubernetes используется `VaultDynamicSecret` с путём `dynamic/creds/<service>`.
+
+Встроенные провайдеры подключаются отдельными Secret с `config.json`. Для частного CA включите `privateCA` и добавьте `ca.crt`.
+
+- **LDAP/AD.** `engines.ldap.secret` содержит `url`, `mode`, `bindDN`, `password` и `usersDN`. Для `openldap` нужен overlay `dds` с динамическими записями RFC 2589. В `active-directory` срок ограничивается атрибутом `accountExpires`. Учётная запись создаётся отключённой и активируется после установки пароля. Нативный маршрут `/v1/projects/<UUID>/ldap/leases`, грант `ldap/login`. [OpenLDAP DDS](https://www.openldap.org/doc/admin26/overlays.html), [атрибуты AD](https://learn.microsoft.com/en-us/windows/win32/ad/security-properties)
+- **MySQL.** `engines.mysql.secret` содержит `address`, `username`, `password`, `readSchema` и `eventSchema`. Сервисная роль должна иметь `CREATE USER`, право выдавать `SELECT` только на `readSchema` и `EVENT` на отдельной `eventSchema`. Движок включает логин после установки правила удаления в MySQL Event Scheduler. Отзыв и истечение запрещают новые подключения, существующие соединения управляются MySQL. Нативный маршрут `/v1/projects/<UUID>/mysql/leases`, грант `database/mysql/readonly`. [CREATE USER](https://dev.mysql.com/doc/refman/8.4/en/create-user.html), [CREATE EVENT](https://dev.mysql.com/doc/refman/8.4/en/create-event.html)
 
 ## Сборка релиза
 

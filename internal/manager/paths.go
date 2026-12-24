@@ -15,6 +15,8 @@ const DatabasePath = "database/readonly"
 const CertificatePath = "pki/client"
 const KubernetesTokenPath = "kubernetes/token"
 const SSHCertificatePath = "ssh/client"
+const LDAPCredentialPath = "ldap/login"
+const MySQLCredentialPath = "database/mysql/readonly"
 
 type PathGrant struct {
 	Path      string `json:"path"`
@@ -23,10 +25,11 @@ type PathGrant struct {
 }
 
 func validPath(path string) bool {
-	if path == DatabasePath || path == CertificatePath || path == KubernetesTokenPath || path == SSHCertificatePath {
+	if path == DatabasePath || path == CertificatePath || path == KubernetesTokenPath || path == SSHCertificatePath ||
+		path == LDAPCredentialPath || path == MySQLCredentialPath {
 		return true
 	}
-	for _, prefix := range []string{"kv/", "transit/encrypt/", "transit/decrypt/"} {
+	for _, prefix := range []string{"kv/", "transit/encrypt/", "transit/decrypt/", "credentials/"} {
 		if name, ok := strings.CutPrefix(path, prefix); ok {
 			return ValidName(name)
 		}

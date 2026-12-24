@@ -25,6 +25,9 @@ type Engines struct {
 	Issuer     *Issuer
 	Kubernetes *KubernetesEngine
 	SSH        *SSHIssuer
+	LDAP       *externalEngine
+	MySQL      *externalEngine
+	Services   map[string]*externalEngine
 }
 
 func OpenLeaseDatabase(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
@@ -105,8 +108,18 @@ func (e Engines) Routes(mux *http.ServeMux, m *manager.Manager, auth func(http.H
 	}
 	handle("GET /v1/engines", func(w http.ResponseWriter, _ *http.Request) {
 		writeResult(w, map[string]bool{"database": e.Database != nil, "pki": e.Issuer != nil, "transit": true,
-			"kubernetes": e.Kubernetes != nil, "ssh": e.SSH != nil}, nil)
+			"kubernetes": e.Kubernetes != nil, "ssh": e.SSH != nil, "ldap": e.LDAP != nil, "mysql": e.MySQL != nil,
+			"services": len(e.Services) != 0}, nil)
 	})
+	if e.LDAP != nil {
+		e.LDAP.register(handle, m, "ldap/leases", manager.LDAPCredentialPath)
+	}
+	if e.MySQL != nil {
+		e.MySQL.register(handle, m, "mysql/leases", manager.MySQLCredentialPath)
+	}
+	for name, service := range e.Services {
+		service.register(handle, m, "credentials/"+name+"/leases", "credentials/"+name)
+	}
 	if e.Kubernetes != nil {
 		handle("POST /v1/projects/{project}/kubernetes/token", e.Kubernetes.token(m))
 	}
@@ -153,6 +166,17 @@ func (e Engines) Routes(mux *http.ServeMux, m *manager.Manager, auth func(http.H
 			mux.HandleFunc("POST /v1/pki/ocsp", e.Issuer.ocspHandler(m))
 			mux.HandleFunc("GET /v1/pki/ocsp/{request...}", e.Issuer.ocspHandler(m))
 		}
+	}
+}
+
+func (e Engines) RunExternalCleanup(ctx context.Context, m *manager.Manager) {
+	for _, backend := range []*externalEngine{e.LDAP, e.MySQL} {
+		if backend != nil {
+			go backend.Sweep(ctx, m)
+		}
+	}
+	for _, backend := range e.Services {
+		go backend.Sweep(ctx, m)
 	}
 }
 
