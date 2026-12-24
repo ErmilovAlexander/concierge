@@ -1,15 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+backend=${1:?specify openldap or mysql}
+if [[ "$backend" != openldap && "$backend" != mysql ]]; then exit 2; fi
+
 fixture=$(mktemp -d)
-ldap_pid=''
-ldap_conf=''
-ldap_db=''
 cleanup() {
-  if [[ -n "$ldap_pid" ]]; then kill "$ldap_pid" 2>/dev/null || true; fi
-  docker rm -f concierge-engine-mysql >/dev/null 2>&1 || true
-  if [[ "$ldap_conf" == /etc/ldap/concierge-ci.* ]]; then sudo rm -rf "$ldap_conf"; fi
-  if [[ "$ldap_db" == /var/lib/ldap/concierge-ci.* ]]; then sudo rm -rf "$ldap_db"; fi
+  docker rm -f concierge-engine-ldap concierge-engine-mysql >/dev/null 2>&1 || true
   rm -rf "$fixture"
 }
 trap cleanup EXIT
@@ -23,18 +20,14 @@ printf 'subjectAltName=DNS:localhost,IP:127.0.0.1\nextendedKeyUsage=serverAuth\n
 openssl x509 -req -in "$fixture/server.csr" -CA "$fixture/ca.crt" -CAkey "$fixture/ca.key" \
   -CAcreateserial -days 1 -extfile "$fixture/server.ext" -out "$fixture/server.crt"
 
-# Use paths allowed by the runner's default slapd AppArmor profile.
-ldap_conf=$(sudo mktemp -d /etc/ldap/concierge-ci.XXXXXX)
-ldap_db=$(sudo mktemp -d /var/lib/ldap/concierge-ci.XXXXXX)
-sudo chown "$(id -u):$(id -g)" "$ldap_conf" "$ldap_db"
-cp "$fixture/server.crt" "$fixture/server.key" "$fixture/ca.crt" "$ldap_conf/"
-cat > "$ldap_conf/slapd.conf" <<CONF
+if [[ "$backend" == openldap ]]; then
+cat > "$fixture/slapd.conf" <<'CONF'
 include /etc/ldap/schema/core.schema
 include /etc/ldap/schema/cosine.schema
 include /etc/ldap/schema/inetorgperson.schema
-TLSCertificateFile $ldap_conf/server.crt
-TLSCertificateKeyFile $ldap_conf/server.key
-TLSCACertificateFile $ldap_conf/ca.crt
+TLSCertificateFile /etc/ldap/fixture/server.crt
+TLSCertificateKeyFile /etc/ldap/fixture/server.key
+TLSCACertificateFile /etc/ldap/fixture/ca.crt
 modulepath /usr/lib/ldap
 moduleload back_mdb
 moduleload dds
@@ -43,27 +36,36 @@ maxsize 10485760
 suffix "dc=example,dc=invalid"
 rootdn "cn=fixture,dc=example,dc=invalid"
 rootpw fixture-local-directory-root
-directory $ldap_db
+directory /var/lib/ldap/fixture
 overlay dds
 dds-min-ttl 1s
 dds-default-ttl 2m
 CONF
-/usr/sbin/slaptest -u -f "$ldap_conf/slapd.conf"
-/usr/sbin/slapd -f "$ldap_conf/slapd.conf" -h 'ldaps://127.0.0.1:1636/' -d 256 > "$fixture/slapd.log" 2>&1 &
-ldap_pid=$!
+docker run --detach --name concierge-engine-ldap --publish 127.0.0.1::1636 \
+  --volume "$fixture:/fixture-tls:ro" ubuntu:24.04 \
+  bash -ec 'apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends slapd;
+    mkdir -p /etc/ldap/fixture /var/lib/ldap/fixture;
+    cp /fixture-tls/slapd.conf /fixture-tls/server.key /fixture-tls/server.crt /fixture-tls/ca.crt /etc/ldap/fixture/;
+    chown -R openldap:openldap /etc/ldap/fixture /var/lib/ldap/fixture;
+    /usr/sbin/slaptest -u -f /etc/ldap/fixture/slapd.conf;
+    exec /usr/sbin/slapd -u openldap -g openldap -f /etc/ldap/fixture/slapd.conf -h "ldaps://0.0.0.0:1636/" -d 256'
+ldap_port=$(docker port concierge-engine-ldap 1636/tcp)
+ldap_port=${ldap_port##*:}
+[[ "$ldap_port" =~ ^[0-9]+$ ]]
+ldap_url="ldaps://127.0.0.1:$ldap_port"
 export LDAPTLS_CACERT="$fixture/ca.crt"
-for attempt in {1..15}; do
-  if ldapwhoami -x -H ldaps://127.0.0.1:1636 -D 'cn=fixture,dc=example,dc=invalid' -w fixture-local-directory-root >/dev/null 2>&1; then
+for attempt in {1..60}; do
+  if ldapwhoami -x -H "$ldap_url" -D 'cn=fixture,dc=example,dc=invalid' -w fixture-local-directory-root >/dev/null 2>&1; then
     break
   fi
-  if [[ "$attempt" == 15 ]]; then
-    ldapwhoami -x -H ldaps://127.0.0.1:1636 -D 'cn=fixture,dc=example,dc=invalid' -w fixture-local-directory-root || true
-    cat "$fixture/slapd.log"
+  if [[ "$attempt" == 60 ]]; then
+    ldapwhoami -x -H "$ldap_url" -D 'cn=fixture,dc=example,dc=invalid' -w fixture-local-directory-root || true
+    docker logs concierge-engine-ldap
     exit 1
   fi
   sleep 1
 done
-ldapadd -x -H ldaps://127.0.0.1:1636 -D 'cn=fixture,dc=example,dc=invalid' -w fixture-local-directory-root <<'LDIF'
+ldapadd -x -H "$ldap_url" -D 'cn=fixture,dc=example,dc=invalid' -w fixture-local-directory-root <<'LDIF'
 dn: dc=example,dc=invalid
 objectClass: top
 objectClass: domain
@@ -74,9 +76,11 @@ objectClass: top
 objectClass: organizationalUnit
 ou: leases
 LDIF
-cat > "$fixture/ldap.json" <<'JSON'
-{"url":"ldaps://127.0.0.1:1636","mode":"openldap","bindDN":"cn=fixture,dc=example,dc=invalid","password":"fixture-local-directory-root","usersDN":"ou=leases,dc=example,dc=invalid"}
-JSON
+printf '{"url":"%s","mode":"openldap","bindDN":"cn=fixture,dc=example,dc=invalid","password":"fixture-local-directory-root","usersDN":"ou=leases,dc=example,dc=invalid"}\n' "$ldap_url" > "$fixture/ldap.json"
+LDAP_ENGINE_TEST_CONFIG="$fixture/ldap.json" EXTERNAL_ENGINE_TEST_CA="$fixture/ca.crt" \
+  go test -count=1 -v -run '^TestOpenLDAPDynamicCredential$' ./internal/provider || { docker logs --tail 40 concierge-engine-ldap; exit 1; }
+exit 0
+fi
 
 export MYSQL_ROOT_PASSWORD='fixture-local-mysql-root'
 docker run --detach --name concierge-engine-mysql --publish 127.0.0.1::3306 \
@@ -109,6 +113,5 @@ port=${port##*:}
 [[ "$port" =~ ^[0-9]+$ ]]
 printf '{"address":"127.0.0.1:%s","username":"fixture_lease","password":"fixture-local-mysql-lease","readSchema":"fixture_app","eventSchema":"fixture_events"}\n' "$port" > "$fixture/mysql.json"
 
-LDAP_ENGINE_TEST_CONFIG="$fixture/ldap.json" MYSQL_ENGINE_TEST_CONFIG="$fixture/mysql.json" \
-  EXTERNAL_ENGINE_TEST_CA="$fixture/ca.crt" \
-  go test -count=1 -v -run '^Test(OpenLDAP|MySQL)DynamicCredential$' ./internal/provider
+MYSQL_ENGINE_TEST_CONFIG="$fixture/mysql.json" EXTERNAL_ENGINE_TEST_CA="$fixture/ca.crt" \
+  go test -count=1 -v -run '^TestMySQLDynamicCredential$' ./internal/provider || { docker logs --tail 40 concierge-engine-mysql; exit 1; }

@@ -107,6 +107,10 @@ jobs:
             go test -run '^TestVSOWithLiveOperator$' -count=1 -v ./internal/provider
   external-engines:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [openldap, mysql]
     steps:
       - name: Match the repository object format
         shell: bash
@@ -122,9 +126,13 @@ jobs:
       - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5
         with:
           go-version-file: go.mod
-      - name: Test OpenLDAP and MySQL credential engines
+      - name: Install LDAP client
+        if: matrix.backend == 'openldap'
         shell: bash
         run: |
           sudo apt-get update -qq
-          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends slapd ldap-utils
-          bash scripts/test-external-engines.sh
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ldap-utils
+      - name: Test the external credential engine
+        env:
+          BACKEND: ${{ matrix.backend }}
+        run: bash scripts/test-external-engines.sh "$BACKEND"
