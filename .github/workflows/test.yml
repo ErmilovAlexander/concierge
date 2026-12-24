@@ -100,7 +100,8 @@ jobs:
             MANAGER_KMS_TEST_DSN="$base/manager_kms?$tls_query" \
             MANAGER_RESTORE_TEST_DSN="$base/manager_restored?$tls_query" \
             go test -count=1 -v ./internal/manager
-          host_ip=$(docker network inspect kind --format '{{(index .IPAM.Config 0).Gateway}}')
+          host_ip=$(docker network inspect kind --format '{{range .IPAM.Config}}{{println .Gateway}}{{end}}' | awk '/^[0-9]+\./ {print; exit}')
+          test -n "$host_ip"
           VSO_TEST_IP="$host_ip" VSO_TEST_DSN="$base/manager_vso?$tls_query" \
             VSO_LEASE_TEST_DSN="$base/manager_vso_leases?$tls_query" \
             go test -run '^TestVSOWithLiveOperator$' -count=1 -v ./internal/provider
