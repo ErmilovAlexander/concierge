@@ -3,9 +3,13 @@ set -euo pipefail
 
 fixture=$(mktemp -d)
 ldap_pid=''
+ldap_conf=''
+ldap_db=''
 cleanup() {
   if [[ -n "$ldap_pid" ]]; then kill "$ldap_pid" 2>/dev/null || true; fi
   docker rm -f concierge-engine-mysql >/dev/null 2>&1 || true
+  if [[ "$ldap_conf" == /etc/ldap/concierge-ci.* ]]; then sudo rm -rf "$ldap_conf"; fi
+  if [[ "$ldap_db" == /var/lib/ldap/concierge-ci.* ]]; then sudo rm -rf "$ldap_db"; fi
   rm -rf "$fixture"
 }
 trap cleanup EXIT
@@ -19,16 +23,18 @@ printf 'subjectAltName=DNS:localhost,IP:127.0.0.1\nextendedKeyUsage=serverAuth\n
 openssl x509 -req -in "$fixture/server.csr" -CA "$fixture/ca.crt" -CAkey "$fixture/ca.key" \
   -CAcreateserial -days 1 -extfile "$fixture/server.ext" -out "$fixture/server.crt"
 
-mkdir "$fixture/ldap-db"
-cat > "$fixture/slapd.conf" <<CONF
+# Use paths allowed by the runner's default slapd AppArmor profile.
+ldap_conf=$(sudo mktemp -d /etc/ldap/concierge-ci.XXXXXX)
+ldap_db=$(sudo mktemp -d /var/lib/ldap/concierge-ci.XXXXXX)
+sudo chown "$(id -u):$(id -g)" "$ldap_conf" "$ldap_db"
+cp "$fixture/server.crt" "$fixture/server.key" "$fixture/ca.crt" "$ldap_conf/"
+cat > "$ldap_conf/slapd.conf" <<CONF
 include /etc/ldap/schema/core.schema
 include /etc/ldap/schema/cosine.schema
 include /etc/ldap/schema/inetorgperson.schema
-pidfile $fixture/slapd.pid
-argsfile $fixture/slapd.args
-TLSCertificateFile $fixture/server.crt
-TLSCertificateKeyFile $fixture/server.key
-TLSCACertificateFile $fixture/ca.crt
+TLSCertificateFile $ldap_conf/server.crt
+TLSCertificateKeyFile $ldap_conf/server.key
+TLSCACertificateFile $ldap_conf/ca.crt
 modulepath /usr/lib/ldap
 moduleload back_mdb
 moduleload dds
@@ -37,13 +43,13 @@ maxsize 10485760
 suffix "dc=example,dc=invalid"
 rootdn "cn=fixture,dc=example,dc=invalid"
 rootpw fixture-local-directory-root
-directory $fixture/ldap-db
+directory $ldap_db
 overlay dds
 dds-min-ttl 1s
 dds-default-ttl 2m
 CONF
-/usr/sbin/slaptest -u -f "$fixture/slapd.conf"
-/usr/sbin/slapd -f "$fixture/slapd.conf" -h 'ldaps://127.0.0.1:1636/' -d 256 > "$fixture/slapd.log" 2>&1 &
+/usr/sbin/slaptest -u -f "$ldap_conf/slapd.conf"
+/usr/sbin/slapd -f "$ldap_conf/slapd.conf" -h 'ldaps://127.0.0.1:1636/' -d 256 > "$fixture/slapd.log" 2>&1 &
 ldap_pid=$!
 export LDAPTLS_CACERT="$fixture/ca.crt"
 for attempt in {1..15}; do
