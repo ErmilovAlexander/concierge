@@ -18,11 +18,12 @@ function configuration() {
     throw new Error('CONCIERGE_ORIGIN must be an HTTPS origin');
   }
   const project = process.env.PROJECT_ID ?? '';
-  if (!/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(project)) {
-    throw new Error('PROJECT_ID must be a UUID');
+  if (!/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/.test(project) ||
+      project === '00000000-0000-0000-0000-000000000000') {
+    throw new Error('PROJECT_ID must be a canonical nonzero UUID');
   }
   const secret = process.env.SECRET_NAME ?? '';
-  if (!/^[a-z0-9](?:[a-z0-9._-]{0,126}[a-z0-9])?$/.test(secret)) {
+  if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(secret)) {
     throw new Error('SECRET_NAME must be a secret name');
   }
   const operation = process.env.BENCH_OPERATION ?? 'read';
