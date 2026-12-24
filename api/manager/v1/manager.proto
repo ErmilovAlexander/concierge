@@ -45,6 +45,15 @@ service Manager {
   rpc Rollback(RollbackRequest) returns (Version) {
     option (google.api.http) = {post: "/v1/projects/{project_id}/secrets/{name}/rollback" body: "*"};
   }
+  rpc DeleteVersion(SecretVersionRequest) returns (Version) {
+    option (google.api.http) = {delete: "/v1/projects/{project_id}/secrets/{name}/versions/{version}"};
+  }
+  rpc RestoreVersion(SecretVersionRequest) returns (Version) {
+    option (google.api.http) = {post: "/v1/projects/{project_id}/secrets/{name}/versions/{version}/restore"};
+  }
+  rpc DestroyVersion(SecretVersionRequest) returns (Version) {
+    option (google.api.http) = {post: "/v1/projects/{project_id}/secrets/{name}/versions/{version}/destroy"};
+  }
   rpc ListGrants(ListGrantsRequest) returns (ListGrantsResponse) {
     option (google.api.http) = {get: "/v1/projects/{project_id}/grants"};
   }
@@ -141,6 +150,13 @@ message Version {
   google.protobuf.Timestamp created_at = 2;
   uint64 rolled_back_from = 3;
   string encryption_suite = 4;
+  google.protobuf.Timestamp deleted_at = 5;
+  bool destroyed = 6;
+}
+message SecretVersionRequest {
+  string project_id = 1;
+  string name = 2;
+  uint64 version = 3;
 }
 message ReadSecretRequest {
   string project_id = 1;

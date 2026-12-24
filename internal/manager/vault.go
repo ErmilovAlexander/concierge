@@ -44,7 +44,7 @@ func (m *Manager) IssueVaultSession(ctx context.Context, role string, jwt []byte
 	digest := sha256.Sum256(random)
 	expires := time.Now().UTC().Truncate(time.Second).Add(VaultTokenTTL)
 	err = m.audited(ctx, project, auditData{Action: "vault.login"}, func(tx pgx.Tx, _ *auditData) error {
-		if err := m.authorize(ctx, tx, project, api.Role_ROLE_READER); err != nil {
+		if err := m.authorizeVaultRead(ctx, tx, project); err != nil {
 			return err
 		}
 		return m.withKey(ctx, tx, func(generation uuid.UUID, key []byte) error {
@@ -67,6 +67,22 @@ func (m *Manager) IssueVaultSession(ctx context.Context, role string, jwt []byte
 	}
 	return VaultSession{Token: tokenPrefix + base64.RawURLEncoding.EncodeToString(random), Accessor: session.String(),
 		Project: project.String(), Principal: actor.Principal, ExpiresAt: expires}, nil
+}
+
+func (m *Manager) authorizeVaultRead(ctx context.Context, tx pgx.Tx, project uuid.UUID) error {
+	err := m.authorize(ctx, tx, project, api.Role_ROLE_READER)
+	if status.Code(err) != codes.PermissionDenied {
+		return err
+	}
+	actor := Actor(ctx)
+	var hasPath int
+	err = tx.QueryRow(ctx, `SELECT 1 FROM path_grants g JOIN projects p ON p.id=g.project_id
+		WHERE g.project_id=$1 AND p.namespace=$2 AND g.principal=$3 AND g.path LIKE 'kv/%'
+		LIMIT 1 FOR SHARE OF g`, project, actor.Namespace, actor.Principal).Scan(&hasPath)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return status.Error(codes.PermissionDenied, "project access denied")
+	}
+	return err
 }
 
 func tokenDigest(token string) ([32]byte, error) {

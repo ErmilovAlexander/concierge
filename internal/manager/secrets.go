@@ -104,14 +104,19 @@ func getVersion(ctx context.Context, tx pgx.Tx, secretID uuid.UUID, requested ui
 	var encrypted, wrapped []byte
 	var suite string
 	var keyID uuid.UUID
-	err := tx.QueryRow(ctx, `SELECT version,created_at,coalesce(rolled_back_from,0),ciphertext,wrapped_dek,encryption_suite,kek_id
+	var deleted *time.Time
+	var destroyed bool
+	err := tx.QueryRow(ctx, `SELECT version,created_at,coalesce(rolled_back_from,0),ciphertext,wrapped_dek,encryption_suite,kek_id,deleted_at,destroyed
 		FROM secret_versions WHERE secret_id=$1 AND version=$2`, secretID, int64(requested)).
-		Scan(&number, &stamp, &original, &encrypted, &wrapped, &suite, &keyID)
+		Scan(&number, &stamp, &original, &encrypted, &wrapped, &suite, &keyID, &deleted, &destroyed)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = status.Error(codes.NotFound, "version not found")
 	}
 	if err != nil {
 		return nil, nil, nil, err
+	}
+	if deleted != nil || destroyed {
+		return nil, nil, nil, status.Error(codes.NotFound, "version is unavailable")
 	}
 	if keyID != generation {
 		return nil, nil, nil, status.Error(codes.FailedPrecondition, "secret version requires a different master key generation")
@@ -282,7 +287,7 @@ func (m *Manager) ListVersions(ctx context.Context, req *api.SecretRef) (*api.Li
 		if err != nil {
 			return err
 		}
-		rows, err := tx.Query(ctx, `SELECT version,created_at,coalesce(rolled_back_from,0),encryption_suite
+		rows, err := tx.Query(ctx, `SELECT version,created_at,coalesce(rolled_back_from,0),encryption_suite,deleted_at,destroyed
 			FROM secret_versions WHERE secret_id=$1 AND ($2::bigint=0 OR version<$2)
 			ORDER BY version DESC LIMIT $3`, id, int64(req.BeforeVersion), page+1)
 		if err != nil {
@@ -292,12 +297,17 @@ func (m *Manager) ListVersions(ctx context.Context, req *api.SecretRef) (*api.Li
 		for rows.Next() {
 			var number, original int64
 			var stamp time.Time
+			var deleted *time.Time
 			var suite string
-			if err := rows.Scan(&number, &stamp, &original, &suite); err != nil {
+			v := &api.Version{}
+			if err := rows.Scan(&number, &stamp, &original, &suite, &deleted, &v.Destroyed); err != nil {
 				return err
 			}
-			reply.Versions = append(reply.Versions, &api.Version{Number: uint64(number), CreatedAt: timestamppb.New(stamp),
-				RolledBackFrom: uint64(original), EncryptionSuite: suite})
+			v.Number, v.CreatedAt, v.RolledBackFrom, v.EncryptionSuite = uint64(number), timestamppb.New(stamp), uint64(original), suite
+			if deleted != nil {
+				v.DeletedAt = timestamppb.New(*deleted)
+			}
+			reply.Versions = append(reply.Versions, v)
 		}
 		if len(reply.Versions) > page {
 			reply.Versions = reply.Versions[:page]

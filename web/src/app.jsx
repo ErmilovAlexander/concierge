@@ -235,6 +235,14 @@ function Secrets({ project, run, pending }) {
     setVersions(rows => [...rows, ...result.versions]);
     setVersionCursor(result.nextBeforeVersion);
   }
+  function changeVersion(row, action) {
+    if (action === 'destroy' && !window.confirm('Безвозвратно уничтожить версию v' + row.number + ' в хранилище?')) return;
+    const url = secretURL(project, active) + '/versions/' + row.number;
+    run(async () => {
+      await call(action === 'delete' ? url : url + '/' + action, action === 'delete' ? 'DELETE' : 'POST');
+      await select(active);
+    });
+  }
   useEffect(() => { run(load); }, [project]);
   return <section><div className="section-head"><h2>Секреты</h2>
     <Action onClick={() => { setShown(null); setActive(''); setEdit(!edit); }}>{edit ? 'Закрыть форму' : '+ Секрет'}</Action></div>
@@ -265,18 +273,25 @@ function Secrets({ project, run, pending }) {
     {active && <div className="panel"><div className="section-head"><h3>{active}</h3>
       <Action onClick={() => { setShown(null); setEdit(true); }}>Новая версия</Action></div>
       {versions.map((row, i) => <div className="version" key={row.number}>
-        <span><strong>v{row.number}</strong> {date(row.createdAt)} <small>{row.encryptionSuite}</small> {row.rolledBackFrom !== '0' && <small>из v{row.rolledBackFrom}</small>}</span>
-        <Action onClick={() => run(async () => {
+        <span><strong>v{row.number}</strong> {date(row.createdAt)} <small>{row.encryptionSuite}</small> {row.rolledBackFrom !== '0' && <small>из v{row.rolledBackFrom}</small>}
+          {row.destroyed ? <small>Уничтожена</small> : row.deletedAt && <small>Удалена</small>}</span>
+        <div className="version-actions">
+        {!row.deletedAt && !row.destroyed && <Action onClick={() => run(async () => {
           if (shown?.number === row.number) { setShown(null); return; }
           const result = await call(secretURL(project, active) + '/value?version=' + row.number);
           let value;
           try { value = toText(result.value); } catch { value = 'Base64: ' + result.value; }
           setShown({ number: row.number, value });
-        })}>{shown?.number === row.number ? 'Скрыть' : 'Показать'}</Action>
-        {i !== 0 && <Action onClick={() => run(async () => {
+        })}>{shown?.number === row.number ? 'Скрыть' : 'Показать'}</Action>}
+        {i !== 0 && !row.deletedAt && !row.destroyed && <Action onClick={() => run(async () => {
           await call(secretURL(project, active) + '/rollback', 'POST', { version: row.number, expectedVersion: versions[0].number });
           await load(); await select(active);
         })}>Откатить</Action>}
+        {!row.destroyed && <Action disabled={pending} onClick={() => changeVersion(row, row.deletedAt ? 'restore' : 'delete')}>
+          {row.deletedAt ? 'Восстановить' : 'Удалить'}
+        </Action>}
+        {row.deletedAt && !row.destroyed && <Action disabled={pending} onClick={() => changeVersion(row, 'destroy')}>Уничтожить</Action>}
+        </div>
       </div>)}
       {versionCursor !== '0' && <Action onClick={() => run(loadVersions)}>Ещё версии</Action>}
       {shown && <pre className="secret-value">{shown.value}</pre>}

@@ -142,6 +142,20 @@ func TestPostgresLifecycle(t *testing.T) {
 	if err := first.UseEngine(scoped, project.Id, DatabasePath, "test.database", func(context.Context) error { return nil }); status.Code(err) != codes.PermissionDenied {
 		t.Fatalf("static permission authorized database engine: %v", err)
 	}
+	scopedSession, err := second.IssueVaultSession(scoped, project.Id, []byte("scoped-fixture-token"))
+	if err != nil {
+		t.Fatalf("exact KV grant cannot open Vault session: %v", err)
+	}
+	if err := second.RevokeVaultSession(ctx, scopedSession.Token); err != nil {
+		t.Fatal(err)
+	}
+	databaseOnly := WithIdentity(ctx, Identity{Principal: "k8s:team:database-only", Namespace: "team"})
+	if err := first.ChangePathGrant(admin, project.Id, PathGrant{Principal: Actor(databaseOnly).Principal, Path: DatabasePath, Role: "ROLE_READER"}, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := second.IssueVaultSession(databaseOnly, project.Id, []byte("fixture")); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("database-only permission opened a Vault KV session: %v", err)
+	}
 	// Force audit insertion to fail and check that the secret update rolls back.
 	if _, err := pool.Exec(ctx, "ALTER TABLE audit_logs ADD CONSTRAINT block_write CHECK (action <> 'secret.write') NOT VALID"); err != nil {
 		t.Fatal(err)
@@ -159,6 +173,51 @@ func TestPostgresLifecycle(t *testing.T) {
 	}
 	if _, err := pool.Exec(ctx, "ALTER TABLE audit_logs DROP CONSTRAINT block_write"); err != nil {
 		t.Fatal(err)
+	}
+	t.Run("version lifecycle", func(t *testing.T) {
+		const name = "version-lifecycle"
+		version, err := first.WriteSecret(admin, &api.WriteSecretRequest{ProjectId: project.Id, Name: name, Value: []byte("temporary")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		change := &api.SecretVersionRequest{ProjectId: project.Id, Name: name, Version: version.Number}
+		if _, err := first.DestroyVersion(workload, change); status.Code(err) != codes.PermissionDenied {
+			t.Fatalf("reader destroyed a version: %v", err)
+		}
+		if deleted, err := first.DeleteVersion(admin, change); err != nil || deleted.DeletedAt == nil || deleted.Destroyed {
+			t.Fatalf("soft delete: %v", err)
+		}
+		if _, err := second.ReadSecret(workload, &api.ReadSecretRequest{ProjectId: project.Id, Name: name}); status.Code(err) != codes.NotFound {
+			t.Fatalf("soft-deleted latest version was readable: %v", err)
+		}
+		if _, err := second.Rollback(admin, &api.RollbackRequest{ProjectId: project.Id, Name: name, Version: version.Number}); status.Code(err) != codes.NotFound {
+			t.Fatalf("soft-deleted version could be rolled back: %v", err)
+		}
+		if restored, err := second.RestoreVersion(admin, change); err != nil || restored.DeletedAt != nil {
+			t.Fatalf("restore: %v", err)
+		}
+		if actual, err := first.ReadSecret(workload, &api.ReadSecretRequest{ProjectId: project.Id, Name: name}); err != nil || string(actual.Value) != "temporary" {
+			t.Fatalf("restored value unavailable: %v", err)
+		}
+		if destroyed, err := first.DestroyVersion(admin, change); err != nil || !destroyed.Destroyed || destroyed.DeletedAt == nil {
+			t.Fatalf("destroy: %v", err)
+		}
+		if _, err := second.RestoreVersion(admin, change); status.Code(err) != codes.FailedPrecondition {
+			t.Fatalf("destroyed version restored: %v", err)
+		}
+		list, err := first.ListVersions(workload, &api.SecretRef{ProjectId: project.Id, Name: name})
+		if err != nil || len(list.Versions) != 1 || !list.Versions[0].Destroyed {
+			t.Fatalf("destroyed version missing from metadata: %v", err)
+		}
+		var removed bool
+		err = pool.QueryRow(ctx, `SELECT v.ciphertext IS NULL AND v.wrapped_dek IS NULL
+			FROM secret_versions v JOIN secrets s ON s.id=v.secret_id WHERE s.project_id=$1 AND s.name=$2`, project.Id, name).Scan(&removed)
+		if err != nil || !removed {
+			t.Fatalf("destroyed payload retained: %v", err)
+		}
+	})
+	if t.Failed() {
+		return
 	}
 
 	first.Close()

@@ -257,6 +257,7 @@ aside nav { display: grid; gap: 6px; margin-top: 16px }
   padding: 9px 0;
 }
 .wide-row strong, .version > span { flex: 1; overflow-wrap: anywhere }
+.version-actions { display: flex; flex-wrap: wrap; gap: .35rem; justify-content: flex-end; }
 .wide-row:last-child, .version:last-child { border-bottom: 0 }
 .inline { display: flex; align-items: end; flex-wrap: wrap }
 .inline label { min-width: 130px; flex: 1 }

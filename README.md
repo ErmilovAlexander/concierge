@@ -36,6 +36,8 @@ erDiagram
         text encryption_suite
         uuid kek_id
         bigint rolled_back_from
+        timestamptz deleted_at
+        boolean destroyed
     }
     PROJECT_GRANTS {
         uuid project_id PK
@@ -56,6 +58,10 @@ erDiagram
 - **Shamir.** Мастер инициализирует от 2 до 16 частей, показывает их и запрашивает подтверждение кворумом. В БД остаются хеши частей и проверочное значение KEK. При последующем распечатывании части подаются одной реплике. Неполный кворум удаляется из памяти по истечении 10 минут. Инициализация распечатывает первую реплику. Остальным репликам нужен собственный кворум.
 - **Auto-Unseal.** `KMS_SOCKET` задаёт абсолютный путь к локальному сокету плагина Kubernetes KMS v2. При инициализации сервис вызывает `Status`, `Encrypt` и контрольный `Decrypt`. В PostgreSQL остаются обёрнутый KEK, идентификатор ключа KMS и аннотации. При старте каждая реплика повторяет `Decrypt` с сохранёнными метаданными. Настройки HSM или облачного KMS задаются у выбранного плагина. [Спецификация Kubernetes KMS](https://kubernetes.io/docs/tasks/administer-cluster/kms-provider/)
 - **Контракт.** [Proto3](api/manager/v1/manager.proto) задаёт нативный gRPC и привязки REST. [Swagger](gen/secret-manager.swagger.json) и Go stubs сгенерированы через gRPC-Gateway. Полезная нагрузка `bytes` в REST передаётся base64. Адрес gRPC совпадает с HTTPS-портом. CLI может использовать `grpcurl -proto api/manager/v1/manager.proto` с локальным include-путём для Google API или HTTPS REST. Контроллеры используют сгенерированный gRPC-клиент.
+
+### Жизненный цикл версии KV
+
+Путь к версии имеет вид `/v1/projects/{project_id}/secrets/{name}/versions/{version}`. Удаление (`DELETE`) блокирует чтение и откат к этой версии. Восстановление (`POST` с суффиксом `/restore`) возвращает эту же версию в доступ. Для обеих операций нужна роль `writer` или выше. `POST` с суффиксом `/destroy` требует `admin`, удаляет шифротекст и обёрнутый DEK из текущей БД и сохраняет запись в списке версий и аудите. Ранее созданные резервные копии и архивы WAL могут содержать эти данные до истечения их собственного срока хранения. При удалении текущей версии обычное чтение возвращает `404` до восстановления или записи следующей версии.
 
 ## 2. Сервер, доступ и наблюдаемость
 
@@ -101,7 +107,7 @@ erDiagram
 
 Для периодической синхронизации через `VaultStaticSecret` включите `vaultCompat.enabled: true` в Helm. Адаптер использует `tokenReview.enabled: true`, вход Kubernetes в mount `kubernetes` и чтение KV v2 из mount `kv`. [Ресурсы VSO для подключения к Vault](https://developer.hashicorp.com/vault/docs/deploy/kubernetes/vso/sources/vault)
 
-В [примере манифеста](deploy/vault-static-secret.yaml) задайте HTTPS-адрес Concierge и Kubernetes Secret с CA в ключе `ca.crt`. Выдайте `k8s:<namespace>:concierge-vso` роль `reader` в нужном проекте. В `VaultAuth.spec.kubernetes.role` укажите UUID этого проекта, а в `VaultStaticSecret.spec.path` — `<uuid проекта>/<имя секрета>`. Аудитория ServiceAccount должна совпадать с `tokenReview.audience`.
+В [примере манифеста](deploy/vault-static-secret.yaml) задайте HTTPS-адрес Concierge и Kubernetes Secret с CA в ключе `ca.crt`. Выдайте `k8s:<namespace>:concierge-vso` роль `reader` на точный путь `kv/<имя секрета>` в нужном проекте. Если VSO должен синхронизировать все секреты проекта, можно выдать роль на проект. В `VaultAuth.spec.kubernetes.role` укажите UUID этого проекта, а в `VaultStaticSecret.spec.path` — `<uuid проекта>/<имя секрета>`. Аудитория ServiceAccount должна совпадать с `tokenReview.audience`.
 
 VSO получает токен Concierge на срок до пяти минут. Каждый запрос чтения повторно проверяет исходный ServiceAccount через Kubernetes TokenReview и применяет RBAC проекта. JSON-объект отдаётся как набор полей, текст как `value`, двоичные данные как `value_base64`. Период обновления задаёт `refreshAfter`. При запечатанном Concierge VSO получает ошибку чтения, последняя синхронизированная копия остаётся доступной в Kubernetes Secret. [KV v2 API](https://developer.hashicorp.com/vault/api-docs/secret/kv/kv-v2)
 
@@ -160,6 +166,8 @@ Ingress и Gateway направляют интерфейс, SSO и операц�
 В корне отдельного GitHub-репозитория workflows из `.github` выполняют тесты и lint. Ручной workflow `Release` собирает образ, отправляет его в OCI, генерирует CycloneDX SBOM через Syft, подписывает образ и аттестацию Cosign и пакует чарт с digest образа. Чарт отправляется в OCI и подписывается Cosign по собственному digest. Для регистрации этого OCI-репозитория используется [Artifact Hub](https://artifacthub.io/docs/topics/repositories/helm-charts/) и идентификатор из [шаблона](deploy/artifacthub-repo.example.yml). Локальный `make package` не обращается к реестру.
 
 ## Воспроизведение проверок
+
+[Сверка с матрицей Jet](docs/jet-secret-management.md) связывает функциональные критерии со статусом реализации, указывает пробелы и описывает запуск замеров KV.
 
 `go test ./...` запускает тесты обоих AEAD, контрольный вектор MGM из RFC 9058, проверку TokenReview и адаптера KMS v2. Для проверки с PostgreSQL задайте `MANAGER_TEST_DSN` и `MANAGER_KMS_TEST_DSN` на разные пустые базы с проверяемым TLS и выполните `go test -v ./internal/manager`. Тесты проверяют миграции, Shamir, две реплики, отказ при устаревшем поколении KEK, чтение AES и MGM, изоляцию namespace, версии, откат, атомарность аудита и восстановление KEK со стендовым KMS. Дополнительная пустая база `MANAGER_RESTORE_TEST_DSN` включает проверку `pg_dump` и `pg_restore` с чтением AES и MGM после ввода исходных долей. [RFC 7801](https://www.rfc-editor.org/rfc/rfc7801) · [RFC 9058](https://www.rfc-editor.org/rfc/rfc9058)
 

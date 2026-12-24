@@ -32,6 +32,9 @@ const (
 	Manager_WriteSecret_FullMethodName       = "/manager.v1.Manager/WriteSecret"
 	Manager_ListVersions_FullMethodName      = "/manager.v1.Manager/ListVersions"
 	Manager_Rollback_FullMethodName          = "/manager.v1.Manager/Rollback"
+	Manager_DeleteVersion_FullMethodName     = "/manager.v1.Manager/DeleteVersion"
+	Manager_RestoreVersion_FullMethodName    = "/manager.v1.Manager/RestoreVersion"
+	Manager_DestroyVersion_FullMethodName    = "/manager.v1.Manager/DestroyVersion"
 	Manager_ListGrants_FullMethodName        = "/manager.v1.Manager/ListGrants"
 	Manager_SetGrant_FullMethodName          = "/manager.v1.Manager/SetGrant"
 	Manager_DeleteGrant_FullMethodName       = "/manager.v1.Manager/DeleteGrant"
@@ -54,6 +57,9 @@ type ManagerClient interface {
 	WriteSecret(ctx context.Context, in *WriteSecretRequest, opts ...grpc.CallOption) (*Version, error)
 	ListVersions(ctx context.Context, in *SecretRef, opts ...grpc.CallOption) (*ListVersionsResponse, error)
 	Rollback(ctx context.Context, in *RollbackRequest, opts ...grpc.CallOption) (*Version, error)
+	DeleteVersion(ctx context.Context, in *SecretVersionRequest, opts ...grpc.CallOption) (*Version, error)
+	RestoreVersion(ctx context.Context, in *SecretVersionRequest, opts ...grpc.CallOption) (*Version, error)
+	DestroyVersion(ctx context.Context, in *SecretVersionRequest, opts ...grpc.CallOption) (*Version, error)
 	ListGrants(ctx context.Context, in *ListGrantsRequest, opts ...grpc.CallOption) (*ListGrantsResponse, error)
 	SetGrant(ctx context.Context, in *SetGrantRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
 	DeleteGrant(ctx context.Context, in *DeleteGrantRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
@@ -188,6 +194,36 @@ func (c *managerClient) Rollback(ctx context.Context, in *RollbackRequest, opts 
 	return out, nil
 }
 
+func (c *managerClient) DeleteVersion(ctx context.Context, in *SecretVersionRequest, opts ...grpc.CallOption) (*Version, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(Version)
+	err := c.cc.Invoke(ctx, Manager_DeleteVersion_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *managerClient) RestoreVersion(ctx context.Context, in *SecretVersionRequest, opts ...grpc.CallOption) (*Version, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(Version)
+	err := c.cc.Invoke(ctx, Manager_RestoreVersion_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *managerClient) DestroyVersion(ctx context.Context, in *SecretVersionRequest, opts ...grpc.CallOption) (*Version, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(Version)
+	err := c.cc.Invoke(ctx, Manager_DestroyVersion_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *managerClient) ListGrants(ctx context.Context, in *ListGrantsRequest, opts ...grpc.CallOption) (*ListGrantsResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ListGrantsResponse)
@@ -244,6 +280,9 @@ type ManagerServer interface {
 	WriteSecret(context.Context, *WriteSecretRequest) (*Version, error)
 	ListVersions(context.Context, *SecretRef) (*ListVersionsResponse, error)
 	Rollback(context.Context, *RollbackRequest) (*Version, error)
+	DeleteVersion(context.Context, *SecretVersionRequest) (*Version, error)
+	RestoreVersion(context.Context, *SecretVersionRequest) (*Version, error)
+	DestroyVersion(context.Context, *SecretVersionRequest) (*Version, error)
 	ListGrants(context.Context, *ListGrantsRequest) (*ListGrantsResponse, error)
 	SetGrant(context.Context, *SetGrantRequest) (*emptypb.Empty, error)
 	DeleteGrant(context.Context, *DeleteGrantRequest) (*emptypb.Empty, error)
@@ -293,6 +332,15 @@ func (UnimplementedManagerServer) ListVersions(context.Context, *SecretRef) (*Li
 }
 func (UnimplementedManagerServer) Rollback(context.Context, *RollbackRequest) (*Version, error) {
 	return nil, status.Error(codes.Unimplemented, "method Rollback not implemented")
+}
+func (UnimplementedManagerServer) DeleteVersion(context.Context, *SecretVersionRequest) (*Version, error) {
+	return nil, status.Error(codes.Unimplemented, "method DeleteVersion not implemented")
+}
+func (UnimplementedManagerServer) RestoreVersion(context.Context, *SecretVersionRequest) (*Version, error) {
+	return nil, status.Error(codes.Unimplemented, "method RestoreVersion not implemented")
+}
+func (UnimplementedManagerServer) DestroyVersion(context.Context, *SecretVersionRequest) (*Version, error) {
+	return nil, status.Error(codes.Unimplemented, "method DestroyVersion not implemented")
 }
 func (UnimplementedManagerServer) ListGrants(context.Context, *ListGrantsRequest) (*ListGrantsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListGrants not implemented")
@@ -543,6 +591,60 @@ func _Manager_Rollback_Handler(srv interface{}, ctx context.Context, dec func(in
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Manager_DeleteVersion_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SecretVersionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ManagerServer).DeleteVersion(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Manager_DeleteVersion_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ManagerServer).DeleteVersion(ctx, req.(*SecretVersionRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Manager_RestoreVersion_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SecretVersionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ManagerServer).RestoreVersion(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Manager_RestoreVersion_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ManagerServer).RestoreVersion(ctx, req.(*SecretVersionRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Manager_DestroyVersion_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SecretVersionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ManagerServer).DestroyVersion(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Manager_DestroyVersion_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ManagerServer).DestroyVersion(ctx, req.(*SecretVersionRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _Manager_ListGrants_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(ListGrantsRequest)
 	if err := dec(in); err != nil {
@@ -669,6 +771,18 @@ var Manager_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "Rollback",
 			Handler:    _Manager_Rollback_Handler,
+		},
+		{
+			MethodName: "DeleteVersion",
+			Handler:    _Manager_DeleteVersion_Handler,
+		},
+		{
+			MethodName: "RestoreVersion",
+			Handler:    _Manager_RestoreVersion_Handler,
+		},
+		{
+			MethodName: "DestroyVersion",
+			Handler:    _Manager_DestroyVersion_Handler,
 		},
 		{
 			MethodName: "ListGrants",
