@@ -133,7 +133,11 @@ func (d demo) exercise(ctx context.Context) error {
 		return err
 	}
 	path := root + "/" + item.ID
+	revoked := false
 	defer func() {
+		if revoked {
+			return
+		}
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		_ = d.call(cleanup, "DELETE", path, nil, nil, 204)
@@ -157,6 +161,7 @@ func (d demo) exercise(ctx context.Context) error {
 	if err := d.call(ctx, "DELETE", path, nil, nil, 204); err != nil {
 		return err
 	}
+	revoked = true
 	if next, err := d.connect(ctx, item); err == nil {
 		_ = next.Close(ctx)
 		return errors.New("revoked login accepted a new connection")
