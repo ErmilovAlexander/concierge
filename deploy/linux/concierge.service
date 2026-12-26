@@ -1,0 +1,41 @@
+[Unit]
+Description=Concierge Secret Manager
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=exec
+User=concierge
+Group=concierge
+EnvironmentFile=/etc/concierge/concierge.env
+LoadCredential=database-url:/etc/concierge/credentials/database-url
+LoadCredential=tls-key:/etc/concierge/credentials/tls-key
+LoadCredential=oidc-client-secret:/etc/concierge/credentials/oidc-client-secret
+Environment=DATABASE_URL_FILE=%d/database-url
+Environment=TLS_KEY=%d/tls-key
+Environment=OIDC_CLIENT_SECRET_FILE=%d/oidc-client-secret
+ExecStart=/usr/local/bin/secret-manager serve
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=45s
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+MemorySwapMax=0
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

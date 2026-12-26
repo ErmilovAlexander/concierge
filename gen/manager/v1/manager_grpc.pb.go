@@ -24,6 +24,7 @@ const (
 	Manager_Initialize_FullMethodName           = "/manager.v1.Manager/Initialize"
 	Manager_ConfirmInitialize_FullMethodName    = "/manager.v1.Manager/ConfirmInitialize"
 	Manager_Unseal_FullMethodName               = "/manager.v1.Manager/Unseal"
+	Manager_EnableAutoUnseal_FullMethodName     = "/manager.v1.Manager/EnableAutoUnseal"
 	Manager_CreateProject_FullMethodName        = "/manager.v1.Manager/CreateProject"
 	Manager_ListProjects_FullMethodName         = "/manager.v1.Manager/ListProjects"
 	Manager_SetProjectSuspension_FullMethodName = "/manager.v1.Manager/SetProjectSuspension"
@@ -50,6 +51,7 @@ type ManagerClient interface {
 	Initialize(ctx context.Context, in *InitializeRequest, opts ...grpc.CallOption) (*InitializeResponse, error)
 	ConfirmInitialize(ctx context.Context, in *ConfirmInitializeRequest, opts ...grpc.CallOption) (*SystemStatus, error)
 	Unseal(ctx context.Context, in *UnsealRequest, opts ...grpc.CallOption) (*SystemStatus, error)
+	EnableAutoUnseal(ctx context.Context, in *EnableAutoUnsealRequest, opts ...grpc.CallOption) (*SystemStatus, error)
 	CreateProject(ctx context.Context, in *CreateProjectRequest, opts ...grpc.CallOption) (*Project, error)
 	ListProjects(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*ListProjectsResponse, error)
 	SetProjectSuspension(ctx context.Context, in *SetProjectSuspensionRequest, opts ...grpc.CallOption) (*Project, error)
@@ -110,6 +112,16 @@ func (c *managerClient) Unseal(ctx context.Context, in *UnsealRequest, opts ...g
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(SystemStatus)
 	err := c.cc.Invoke(ctx, Manager_Unseal_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *managerClient) EnableAutoUnseal(ctx context.Context, in *EnableAutoUnsealRequest, opts ...grpc.CallOption) (*SystemStatus, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SystemStatus)
+	err := c.cc.Invoke(ctx, Manager_EnableAutoUnseal_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -284,6 +296,7 @@ type ManagerServer interface {
 	Initialize(context.Context, *InitializeRequest) (*InitializeResponse, error)
 	ConfirmInitialize(context.Context, *ConfirmInitializeRequest) (*SystemStatus, error)
 	Unseal(context.Context, *UnsealRequest) (*SystemStatus, error)
+	EnableAutoUnseal(context.Context, *EnableAutoUnsealRequest) (*SystemStatus, error)
 	CreateProject(context.Context, *CreateProjectRequest) (*Project, error)
 	ListProjects(context.Context, *emptypb.Empty) (*ListProjectsResponse, error)
 	SetProjectSuspension(context.Context, *SetProjectSuspensionRequest) (*Project, error)
@@ -321,6 +334,9 @@ func (UnimplementedManagerServer) ConfirmInitialize(context.Context, *ConfirmIni
 }
 func (UnimplementedManagerServer) Unseal(context.Context, *UnsealRequest) (*SystemStatus, error) {
 	return nil, status.Error(codes.Unimplemented, "method Unseal not implemented")
+}
+func (UnimplementedManagerServer) EnableAutoUnseal(context.Context, *EnableAutoUnsealRequest) (*SystemStatus, error) {
+	return nil, status.Error(codes.Unimplemented, "method EnableAutoUnseal not implemented")
 }
 func (UnimplementedManagerServer) CreateProject(context.Context, *CreateProjectRequest) (*Project, error) {
 	return nil, status.Error(codes.Unimplemented, "method CreateProject not implemented")
@@ -459,6 +475,24 @@ func _Manager_Unseal_Handler(srv interface{}, ctx context.Context, dec func(inte
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(ManagerServer).Unseal(ctx, req.(*UnsealRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Manager_EnableAutoUnseal_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(EnableAutoUnsealRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ManagerServer).EnableAutoUnseal(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Manager_EnableAutoUnseal_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ManagerServer).EnableAutoUnseal(ctx, req.(*EnableAutoUnsealRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -773,6 +807,10 @@ var Manager_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "Unseal",
 			Handler:    _Manager_Unseal_Handler,
+		},
+		{
+			MethodName: "EnableAutoUnseal",
+			Handler:    _Manager_EnableAutoUnseal_Handler,
 		},
 		{
 			MethodName: "CreateProject",

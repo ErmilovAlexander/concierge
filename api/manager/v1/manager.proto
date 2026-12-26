@@ -21,6 +21,9 @@ service Manager {
   rpc Unseal(UnsealRequest) returns (SystemStatus) {
     option (google.api.http) = {post: "/v1/system/unseal" body: "*"};
   }
+  rpc EnableAutoUnseal(EnableAutoUnsealRequest) returns (SystemStatus) {
+    option (google.api.http) = {post: "/v1/system/enable-auto-unseal" body: "*"};
+  }
   rpc CreateProject(CreateProjectRequest) returns (Project) {
     option (google.api.http) = {post: "/v1/projects" body: "project"};
   }
@@ -116,6 +119,10 @@ message ConfirmInitializeRequest {
 }
 
 message UnsealRequest { bytes share = 1; }
+message EnableAutoUnsealRequest {
+  repeated bytes shares = 1;
+  bool confirm = 2;
+}
 
 message Project {
   string id = 1;

@@ -121,13 +121,15 @@ VSO получает токен Concierge на срок до пяти минут
 
 ## 4. Интерфейс и установка
 
+Для сервера без Kubernetes используйте [Linux-бинарник и службу systemd](docs/linux-install.md). Для автоматизации SSH доступен [режим Ansible в conciergectl](docs/ansible.md).
+
 SPA открывает OIDC Authorization Code Flow с PKCE и nonce. Укажите callback `<oidc.publicOrigin>/auth/callback` у Keycloak, GitLab OIDC или Microsoft Entra ID. Сессия хранится в HTTPS HttpOnly cookie. Доступны мастер настройки, список проектов и секретов, версии, откат, редактирование RBAC и фильтры CloudEvents.
 
 ```bash
 make test
 make lint-chart
 make package
-docker build -t secret-manager:0.1.4 .
+docker build -t secret-manager:0.2.0 .
 helm upgrade --install manager ./chart -n security --create-namespace -f values.local.yaml
 ```
 

@@ -25,6 +25,14 @@ jobs:
           GIT_DEFAULT_HASH: ${{ steps.git-format.outputs.hash }}
         with:
           persist-credentials: false
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e
         with:
           version: v3.20.2
@@ -37,6 +45,8 @@ jobs:
           cosign-release: v3.0.5
       - name: Package Helm chart
         run: make package
+      - name: Package native Linux server and CLI
+        run: make linux-package
       - name: Build Linux images
         run: |
           version=$(awk '$1 == "appVersion:" {print $2; exit}' chart/Chart.yaml)
@@ -65,12 +75,17 @@ jobs:
               if (.manifests | length) == 1 then . else error("expected one Linux image for " + $arch) end
             ' "$layout/source-index.json" > "$layout/index.json"
             syft scan "oci-dir:$layout" -o "cyclonedx-json=secret-manager-$architecture.cdx.json"
+            native="$layout/native-$architecture"
+            mkdir "$native"
+            tar -xzf "concierge-linux-$architecture.tar.gz" -C "$native"
+            syft scan "dir:$native" -o "cyclonedx-json=concierge-linux-$architecture.cdx.json"
           done
       - name: Sign and verify artifact inventory
         working-directory: dist
         shell: bash
         run: |
-          sha256sum -- secret-manager.oci.tar secret-manager-*.tgz secret-manager-*.cdx.json > SHA256SUMS
+          sha256sum -- secret-manager.oci.tar secret-manager-*.tgz secret-manager-*.cdx.json \
+            concierge-linux-*.tar.gz concierge-linux-*.cdx.json > SHA256SUMS
           cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS
           cosign verify-blob --bundle SHA256SUMS.sigstore.json \
             --certificate-identity "$GITHUB_SERVER_URL/$GITHUB_WORKFLOW_REF" \
@@ -83,6 +98,8 @@ jobs:
             dist/secret-manager.oci.tar
             dist/secret-manager-*.tgz
             dist/secret-manager-*.cdx.json
+            dist/concierge-linux-*.tar.gz
+            dist/concierge-linux-*.cdx.json
             dist/SHA256SUMS
             dist/SHA256SUMS.sigstore.json
           if-no-files-found: error

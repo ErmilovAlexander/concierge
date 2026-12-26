@@ -27,6 +27,9 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 - {path: /v1/system, type: Exact}
 - {path: /v1/system/initialize, type: Exact}
 - {path: /v1/system/confirm, type: Exact}
+{{- if .Values.kms.enabled }}
+- {path: /v1/system/enable-auto-unseal, type: Exact}
+{{- end }}
 {{- if and .Values.engines.issuerSecret .Values.engines.revocationOrigin }}
 - {path: /v1/pki/crl, type: Exact}
 - {path: /v1/pki/ocsp, type: Prefix}

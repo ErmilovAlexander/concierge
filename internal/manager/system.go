@@ -118,15 +118,9 @@ func (m *Manager) Initialize(ctx context.Context, req *api.InitializeRequest) (*
 			if m.kms == nil || req.Shares != 0 || req.Threshold != 0 {
 				return status.Error(codes.FailedPrecondition, "configure the KMS socket and omit Shamir settings")
 			}
-			envelope, err := m.kms.Wrap(ctx, key)
+			envelope, err := m.verifiedWrapping(ctx, key)
 			if err != nil {
-				return status.Error(codes.Unavailable, "KMS wrap failed")
-			}
-			// Test recovery before atomically committing the only persisted wrapping.
-			recovered, err := m.kms.Unwrap(ctx, envelope)
-			defer clear(recovered)
-			if err != nil || subtle.ConstantTimeCompare(key, recovered) != 1 {
-				return status.Error(codes.Unavailable, "KMS unwrap verification failed")
+				return err
 			}
 			state.mode, state.threshold, state.initialized = "kms-v2", 0, true
 			_, err = tx.Exec(ctx, `UPDATE system_state SET initialized=true,setup_id=$1,mode='kms-v2',
@@ -171,19 +165,9 @@ func (m *Manager) ConfirmInitialize(ctx context.Context, req *api.ConfirmInitial
 		if state.mode != "shamir" || state.initialized || state.id.String() != req.SetupId {
 			return status.Error(codes.FailedPrecondition, "setup is no longer pending")
 		}
-		if len(req.Shares) != state.threshold {
-			return status.Error(codes.InvalidArgument, "submit the configured quorum")
-		}
-		seen := map[byte]bool{}
-		for _, share := range req.Shares {
-			if !state.validShare(share) || seen[share[seal.KeySize]] {
-				return status.Error(codes.InvalidArgument, "invalid or duplicate share")
-			}
-			seen[share[seal.KeySize]] = true
-		}
-		key, err = shamir.Combine(req.Shares)
-		if err != nil || !state.validKey(key) {
-			return status.Error(codes.InvalidArgument, "quorum did not recover the key")
+		key, err = state.recoverQuorum(req.Shares)
+		if err != nil {
+			return err
 		}
 		_, err = tx.Exec(ctx, "UPDATE system_state SET initialized=true WHERE singleton")
 		return err
@@ -193,6 +177,89 @@ func (m *Manager) ConfirmInitialize(ctx context.Context, req *api.ConfirmInitial
 	}
 	m.install(state.id, key)
 	state.initialized = true
+	return m.describe(state), nil
+}
+
+func (s persisted) recoverQuorum(shares [][]byte) ([]byte, error) {
+	if len(shares) != s.threshold {
+		return nil, status.Error(codes.InvalidArgument, "submit the configured quorum")
+	}
+	seen := map[byte]bool{}
+	for _, share := range shares {
+		if !s.validShare(share) || seen[share[seal.KeySize]] {
+			return nil, status.Error(codes.InvalidArgument, "invalid or duplicate share")
+		}
+		seen[share[seal.KeySize]] = true
+	}
+	key, err := shamir.Combine(shares)
+	if err != nil || !s.validKey(key) {
+		clear(key)
+		return nil, status.Error(codes.InvalidArgument, "quorum did not recover the key")
+	}
+	return key, nil
+}
+
+func (m *Manager) verifiedWrapping(ctx context.Context, key []byte) (seal.Envelope, error) {
+	envelope, err := m.kms.Wrap(ctx, key)
+	if err != nil {
+		return seal.Envelope{}, status.Error(codes.Unavailable, "KMS wrap failed")
+	}
+	recovered, err := m.kms.Unwrap(ctx, envelope)
+	defer clear(recovered)
+	if err != nil || subtle.ConstantTimeCompare(key, recovered) != 1 {
+		return seal.Envelope{}, status.Error(codes.Unavailable, "KMS unwrap verification failed")
+	}
+	return envelope, nil
+}
+
+func (m *Manager) EnableAutoUnseal(ctx context.Context, req *api.EnableAutoUnsealRequest) (*api.SystemStatus, error) {
+	defer func() {
+		for _, share := range req.Shares {
+			clear(share)
+		}
+	}()
+	var state persisted
+	var key []byte
+	defer func() { clear(key) }()
+	err := m.audited(ctx, uuid.Nil, auditData{Action: "system.enable-auto-unseal"}, func(tx pgx.Tx, _ *auditData) error {
+		if err := m.admin(ctx); err != nil {
+			return err
+		}
+		if !req.Confirm || m.kms == nil {
+			return status.Error(codes.FailedPrecondition, "configure KMS and explicitly confirm the transition")
+		}
+		var err error
+		state, err = getState(ctx, tx, stateExclusive)
+		if err != nil {
+			return err
+		}
+		if !state.initialized {
+			return status.Error(codes.FailedPrecondition, "initialize the system first")
+		}
+		if state.mode == "kms-v2" {
+			return nil // Idempotent retry after a committed transition.
+		}
+		key, err = state.recoverQuorum(req.Shares)
+		if err != nil {
+			return err
+		}
+		envelope, err := m.verifiedWrapping(ctx, key)
+		if err != nil {
+			return err
+		}
+		// Preserve the KEK and setup ID used by every encrypted version.
+		_, err = tx.Exec(ctx, `UPDATE system_state SET mode='kms-v2',threshold=NULL,share_hashes=NULL,
+			kms_ciphertext=$1,kms_key_id=$2,kms_annotations=$3 WHERE singleton`,
+			envelope.Ciphertext, envelope.KeyID, envelope.Annotations)
+		state.mode, state.threshold = "kms-v2", 0
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(key) != 0 {
+		m.install(state.id, key)
+	}
 	return m.describe(state), nil
 }
 
@@ -319,6 +386,9 @@ func (m *Manager) Tick(ctx context.Context) error {
 	m.keyMu.Lock()
 	if m.keyID == observedID && (!state.initialized || state.id != m.keyID) {
 		m.clearKey()
+	}
+	if state.mode == "kms-v2" && m.partial != uuid.Nil {
+		m.resetShares()
 	}
 	ready := state.id == m.keyID && len(m.key) == seal.KeySize
 	m.keyMu.Unlock()

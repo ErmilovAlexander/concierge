@@ -73,7 +73,19 @@ func serve(ctx context.Context) error {
 			return errors.New("invalid OIDC administrator subject")
 		}
 	}
-	pool, err := storage.Open(startup, os.Getenv("DATABASE_URL"))
+	dsn := os.Getenv("DATABASE_URL")
+	if path := os.Getenv("DATABASE_URL_FILE"); path != "" {
+		secret, err := os.ReadFile(path)
+		if err != nil {
+			return errors.New("database URL file unavailable")
+		}
+		dsn = strings.TrimSpace(string(secret))
+		clear(secret)
+		if dsn == "" {
+			return errors.New("database URL file is empty")
+		}
+	}
+	pool, err := storage.Open(startup, dsn)
 	if err != nil {
 		return errors.New("verified PostgreSQL connection failed")
 	}

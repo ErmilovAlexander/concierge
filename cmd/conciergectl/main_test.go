@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"encoding/pem"
 	"net/http"
@@ -52,15 +53,15 @@ func TestCLISecretReadWriteAndRedirect(t *testing.T) {
 	t.Setenv("CONCIERGE_CA", ca)
 	t.Setenv("CONCIERGE_TOKEN_FILE", token)
 	var output bytes.Buffer
-	if err := run([]string{"put", "--ttl", "2m", "--if-version", "7", "fixture", "example"}, bytes.NewReader(secret), &output); err != nil {
+	if err := runContext(context.Background(), []string{"put", "--ttl", "2m", "--if-version", "7", "fixture", "example"}, bytes.NewReader(secret), &output); err != nil {
 		t.Fatal(err)
 	}
 	output.Reset()
-	if err := run([]string{"get", "fixture", "example", "8"}, strings.NewReader(""), &output); err != nil || !bytes.Equal(output.Bytes(), secret) {
+	if err := runContext(context.Background(), []string{"get", "fixture", "example", "8"}, strings.NewReader(""), &output); err != nil || !bytes.Equal(output.Bytes(), secret) {
 		t.Fatalf("invalid secret output: %v", err)
 	}
 	output.Reset()
-	if err := run([]string{"projects"}, strings.NewReader(""), &output); err == nil || !strings.Contains(err.Error(), "302") {
+	if err := runContext(context.Background(), []string{"projects"}, strings.NewReader(""), &output); err == nil || !strings.Contains(err.Error(), "302") {
 		t.Fatalf("client followed redirect: %v", err)
 	}
 }

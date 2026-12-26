@@ -561,4 +561,61 @@ func TestPostgresLifecycle(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("migrate Shamir to KMS and read existing versions", func(t *testing.T) {
+		wrapper := testWrapper{key: seal.RandomKey()}
+		defer clear(wrapper.key)
+		newKMSReplica := func(kms seal.KMS) *Manager {
+			return New(pool, seal.AES, kms, []string{"test-admin"}, "urn:migration-test", io.Discard, prometheus.NewRegistry(), nil)
+		}
+		transitionRequest := func() *api.EnableAutoUnsealRequest {
+			return &api.EnableAutoUnsealRequest{Confirm: true, Shares: [][]byte{
+				append([]byte(nil), parts[0]...), append([]byte(nil), parts[1]...),
+			}}
+		}
+		withBrokenKMS := newKMSReplica(rejectUnwrap{wrapper})
+		defer withBrokenKMS.Close()
+		if _, err := withBrokenKMS.EnableAutoUnseal(admin, transitionRequest()); status.Code(err) != codes.Unavailable {
+			t.Fatalf("migration accepted a wrapping without verifying recovery: %v", err)
+		}
+		before, err := withBrokenKMS.Status(ctx, &emptypb.Empty{})
+		if err != nil || before.Mode != api.SealMode_SEAL_MODE_SHAMIR || before.Threshold != 2 {
+			t.Fatalf("failed transition changed persisted Shamir state: %v / %v", before, err)
+		}
+		migrating := newKMSReplica(wrapper)
+		defer migrating.Close()
+		if _, err := migrating.EnableAutoUnseal(workload, transitionRequest()); status.Code(err) != codes.PermissionDenied {
+			t.Fatalf("non-admin switched the seal mode: %v", err)
+		}
+		invalid := transitionRequest()
+		invalid.Shares[1][0] ^= 1
+		if _, err := migrating.EnableAutoUnseal(admin, invalid); status.Code(err) != codes.InvalidArgument {
+			t.Fatalf("invalid share switched the seal mode: %v", err)
+		}
+		result, err := migrating.EnableAutoUnseal(admin, transitionRequest())
+		if err != nil || result.Mode != api.SealMode_SEAL_MODE_KMS_V2 || result.Sealed {
+			t.Fatalf("could not migrate from sealed Shamir replica: %v / %v", result, err)
+		}
+		if _, err := migrating.EnableAutoUnseal(admin, &api.EnableAutoUnsealRequest{Confirm: true}); err != nil {
+			t.Fatalf("retry after successful transition: %v", err)
+		}
+		migrating.Close()
+		replacement := newKMSReplica(wrapper)
+		defer replacement.Close()
+		if err := replacement.Tick(ctx); err != nil || !replacement.ReadyForData(ctx) {
+			t.Fatalf("replacement did not automatically recover: %v", err)
+		}
+		for version, expected := range map[uint64]string{1: "old-data", 2: "new-data", 3: "old-data"} {
+			value, err := read(replacement, workload, version)
+			if err != nil || string(value.Value) != expected {
+				t.Fatalf("historical version %d did not survive migration: %v", version, err)
+			}
+		}
+	})
+}
+
+type rejectUnwrap struct{ seal.KMS }
+
+func (rejectUnwrap) Unwrap(context.Context, seal.Envelope) ([]byte, error) {
+	return nil, fmt.Errorf("KMS unavailable")
 }

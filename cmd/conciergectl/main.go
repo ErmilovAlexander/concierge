@@ -2,8 +2,7 @@ package main
 
 import (
 	"bytes"
-	"crypto/tls"
-	"crypto/x509"
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -12,8 +11,9 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/signal"
 	"strconv"
-	"strings"
+	"syscall"
 	"time"
 
 	"example.com/secret-manager/internal/manager"
@@ -28,24 +28,36 @@ const usage = `Usage: conciergectl <command>
   suspend <project> | resume <project>
   audit [--page-token token] [--action name] [project]
   group <name>
+  enable-auto-unseal --confirm <share-file> <share-file> [...]
+  ansible [--mode kv|ldap|ssh-cert] [options] <project> -- [ansible-playbook arguments]
+    --secret <name>                 KV secret with existing credentials
+    --domain <name>                 Optional directory login suffix in LDAP mode
+    --user <name> [--principal p]   OpenSSH login in SSH certificate mode
+    --ttl <duration> --timeout <duration>
 
 Set CONCIERGE_ORIGIN to an HTTPS origin. Authenticated commands use CONCIERGE_TOKEN_FILE.
 Set CONCIERGE_CA to a local PEM certificate bundle for private CAs. put reads stdin.
+SPIFFE clients use CONCIERGE_SPIFFE_SOCKET and CONCIERGE_SPIFFE_SERVER_ID.
 `
 
 func main() {
-	if err := run(os.Args[1:], os.Stdin, os.Stdout); err != nil {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := runContext(ctx, os.Args[1:], os.Stdin, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func run(args []string, input io.Reader, output io.Writer) error {
+func runContext(ctx context.Context, args []string, input io.Reader, output io.Writer) error {
 	if len(args) == 0 || args[0] == "help" || args[0] == "--help" {
 		_, err := io.WriteString(output, usage)
 		return err
 	}
 	command, args := args[0], args[1:]
+	if command == "ansible" {
+		return runAnsible(ctx, args, input, output, os.Stderr)
+	}
 	if command == "group" && len(args) == 1 {
 		principal, ok := manager.GroupPrincipal(args[0])
 		if !ok {
@@ -58,33 +70,17 @@ func run(args []string, input io.Reader, output io.Writer) error {
 	if err != nil {
 		return err
 	}
-	client, host, token, err := connection(command != "status")
+	defer clear(body)
+	client, err := newAPI(ctx, command != "status")
 	if err != nil {
 		return err
 	}
-	request, err := http.NewRequest(method, host+route, bytes.NewReader(body))
+	defer client.close()
+	payload, err := client.request(ctx, method, route, body)
 	if err != nil {
-		return errors.New("invalid API request")
+		return err
 	}
-	if token != "" {
-		request.Header.Set("Authorization", "Bearer "+token)
-	}
-	if body != nil {
-		request.Header.Set("Content-Type", "application/json")
-	}
-	response, err := client.Do(request)
-	if err != nil {
-		return fmt.Errorf("API request failed: %w", err)
-	}
-	defer response.Body.Close()
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return fmt.Errorf("API returned HTTP %d", response.StatusCode)
-	}
-	const limit = 8 << 20
-	payload, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
-	if err != nil || len(payload) > limit {
-		return errors.New("could not read API response")
-	}
+	defer clear(payload)
 	if command == "get" {
 		var secret struct {
 			Value []byte `json:"value"`
@@ -92,6 +88,7 @@ func run(args []string, input io.Reader, output io.Writer) error {
 		if json.Unmarshal(payload, &secret) != nil {
 			return errors.New("invalid secret response")
 		}
+		defer clear(secret.Value)
 		_, err = output.Write(secret.Value)
 		return err
 	}
@@ -104,6 +101,10 @@ func run(args []string, input io.Reader, output io.Writer) error {
 }
 
 func prepare(command string, args []string, input io.Reader) (method, route string, body []byte, err error) {
+	if command == "enable-auto-unseal" {
+		body, err := sealTransition(args)
+		return http.MethodPost, "/v1/system/enable-auto-unseal", body, err
+	}
 	if command == "put" {
 		flags := flag.NewFlagSet(command, flag.ContinueOnError)
 		flags.SetOutput(io.Discard)
@@ -213,38 +214,4 @@ func resource(args []string) string {
 		route += "/" + url.PathEscape(args[1])
 	}
 	return route
-}
-
-func connection(authenticated bool) (*http.Client, string, string, error) {
-	origin, err := url.Parse(os.Getenv("CONCIERGE_ORIGIN"))
-	if err != nil || origin.Scheme != "https" || origin.Hostname() == "" || origin.User != nil ||
-		origin.RawQuery != "" || origin.ForceQuery || origin.Fragment != "" || (origin.Path != "" && origin.Path != "/") {
-		return nil, "", "", errors.New("CONCIERGE_ORIGIN must be an HTTPS origin")
-	}
-	var token string
-	if authenticated {
-		file, err := os.Open(os.Getenv("CONCIERGE_TOKEN_FILE"))
-		if err != nil {
-			return nil, "", "", errors.New("CONCIERGE_TOKEN_FILE must contain a bearer token")
-		}
-		defer file.Close()
-		const maxTokenSize = 16 << 10
-		raw, err := io.ReadAll(io.LimitReader(file, maxTokenSize+3))
-		token = strings.TrimSpace(string(raw))
-		clear(raw)
-		if err != nil || len(raw) > maxTokenSize+2 || len(token) == 0 || len(token) > maxTokenSize || strings.ContainsAny(token, "\r\n\t ") {
-			return nil, "", "", errors.New("CONCIERGE_TOKEN_FILE must contain a bearer token")
-		}
-	}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
-	if file := os.Getenv("CONCIERGE_CA"); file != "" {
-		certificate, err := os.ReadFile(file)
-		roots := x509.NewCertPool()
-		if err != nil || !roots.AppendCertsFromPEM(certificate) {
-			return nil, "", "", errors.New("CONCIERGE_CA must contain a PEM certificate bundle")
-		}
-		transport.TLSClientConfig.RootCAs = roots
-	}
-	return &http.Client{Transport: transport, Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, strings.TrimRight(origin.String(), "/"), token, nil
 }

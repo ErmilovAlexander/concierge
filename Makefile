@@ -1,4 +1,4 @@
-.PHONY: generate ui test build lint-chart package
+.PHONY: generate ui test build lint-chart package linux-package
 generate:
 	bash scripts/generate.sh
 
@@ -17,3 +17,6 @@ lint-chart:
 
 package: lint-chart
 	helm package chart -d dist
+
+linux-package: ui
+	bash scripts/package-linux.sh amd64 arm64

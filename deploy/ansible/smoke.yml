@@ -1,0 +1,7 @@
+---
+- name: Verify the SSH connection to Linux
+  hosts: linux
+  gather_facts: false
+  tasks:
+    - name: Check that Ansible can start Python on the target
+      ansible.builtin.ping:

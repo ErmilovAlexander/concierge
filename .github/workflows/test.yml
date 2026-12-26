@@ -31,6 +31,15 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - run: make test
       - run: go vet ./...
+      - name: Verify native Linux package and systemd service
+        shell: bash
+        run: |
+          bash scripts/package-linux.sh amd64
+          bundle=$(mktemp -d)
+          tar -xzf dist/concierge-linux-amd64.tar.gz -C "$bundle"
+          "$bundle/bin/conciergectl" help
+          sudo install -m 0755 "$bundle/bin/secret-manager" /usr/local/bin/
+          systemd-analyze verify "$bundle/deploy/linux/concierge.service"
       - uses: azure/setup-helm@v4.3.0
         with:
           version: v3.20.2
@@ -48,7 +57,8 @@ jobs:
         shell: bash
         run: |
           tls=$(mktemp -d)
-          trap 'docker rm -f concierge-test-db >/dev/null 2>&1 || true; rm -rf "$tls"' EXIT
+          manager_pid=''
+          trap 'if [[ -n "$manager_pid" ]]; then kill "$manager_pid" 2>/dev/null || true; fi; docker rm -f concierge-test-db >/dev/null 2>&1 || true; rm -rf "$tls"' EXIT
           chmod 755 "$tls"
           openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=Concierge-Test-CA \
             -addext basicConstraints=critical,CA:TRUE -keyout "$tls/ca.key" -out "$tls/ca.crt"
@@ -82,7 +92,28 @@ jobs:
           docker exec concierge-test-db psql -U postgres -v ON_ERROR_STOP=1 \
             -c 'CREATE DATABASE manager_lifecycle' -c 'CREATE DATABASE manager_kms' -c 'CREATE DATABASE manager_restored' \
             -c 'CREATE DATABASE manager_vso' -c 'CREATE DATABASE manager_vso_leases' \
+            -c 'CREATE DATABASE manager_native' \
             -c 'CREATE ROLE concierge_reader NOLOGIN' -c 'CREATE ROLE concierge_lease LOGIN'
+          printf '%s\n' "$base/manager_native?$tls_query" > "$tls/native-db-url"
+          DATABASE_URL_FILE="$tls/native-db-url" TLS_CERT="$tls/server.crt" TLS_KEY="$tls/server.key" \
+            HTTPS_ADDR=127.0.0.1:18443 METRICS_ADDR=127.0.0.1:19090 \
+            /usr/local/bin/secret-manager serve > "$tls/native.log" 2>&1 &
+          manager_pid=$!
+          for attempt in {1..20}; do
+            if curl -fsS "http://127.0.0.1:19090/livez" >/dev/null 2>&1; then
+              break
+            fi
+            if ! kill -0 "$manager_pid" 2>/dev/null || [[ "$attempt" == 20 ]]; then
+              cat "$tls/native.log"
+              exit 1
+            fi
+            sleep 1
+          done
+          curl --cacert "$tls/ca.crt" -fsS --retry 4 --retry-connrefused "https://127.0.0.1:18443/v1/system" |
+            jq -e '.initialized == false and .sealed == true'
+          kill -TERM "$manager_pid"
+          wait "$manager_pid"
+          manager_pid=''
           docker exec -i concierge-test-db psql -U postgres -d manager_vso_leases -v ON_ERROR_STOP=1 < deploy/postgres-leases.sql
           # Use tools from the same Postgres image and expose only the test directory.
           mkdir "$tls/bin"
