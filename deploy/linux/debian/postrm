@@ -1,0 +1,13 @@
+#!/bin/sh
+set -e
+
+case "$1" in
+    remove) deb-systemd-helper mask concierge.service >/dev/null || true ;;
+    purge)
+        deb-systemd-helper purge concierge.service >/dev/null || true
+        deb-systemd-helper unmask concierge.service >/dev/null || true
+        ;;
+esac
+if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload || true
+fi

@@ -46,7 +46,10 @@ jobs:
       - name: Package Helm chart
         run: make package
       - name: Package native Linux server and CLI
-        run: make linux-package
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends rpm
+          make native-packages
       - name: Build Linux images
         run: |
           version=$(awk '$1 == "appVersion:" {print $2; exit}' chart/Chart.yaml)
@@ -85,7 +88,7 @@ jobs:
         shell: bash
         run: |
           sha256sum -- secret-manager.oci.tar secret-manager-*.tgz secret-manager-*.cdx.json \
-            concierge-linux-*.tar.gz concierge-linux-*.cdx.json > SHA256SUMS
+            concierge-linux-*.tar.gz concierge-linux-*.cdx.json concierge_*.deb concierge-*.rpm > SHA256SUMS
           cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS
           cosign verify-blob --bundle SHA256SUMS.sigstore.json \
             --certificate-identity "$GITHUB_SERVER_URL/$GITHUB_WORKFLOW_REF" \
@@ -100,6 +103,8 @@ jobs:
             dist/secret-manager-*.cdx.json
             dist/concierge-linux-*.tar.gz
             dist/concierge-linux-*.cdx.json
+            dist/concierge_*.deb
+            dist/concierge-*.rpm
             dist/SHA256SUMS
             dist/SHA256SUMS.sigstore.json
           if-no-files-found: error

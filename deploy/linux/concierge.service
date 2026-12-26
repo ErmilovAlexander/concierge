@@ -2,6 +2,11 @@
 Description=Concierge Secret Manager
 Wants=network-online.target
 After=network-online.target
+ConditionPathExists=/etc/concierge/concierge.env
+ConditionPathExists=/etc/concierge/server.crt
+ConditionPathExists=/etc/concierge/credentials/database-url
+ConditionPathExists=/etc/concierge/credentials/tls-key
+ConditionPathExists=/etc/concierge/credentials/oidc-client-secret
 
 [Service]
 Type=exec

@@ -129,7 +129,7 @@ SPA открывает OIDC Authorization Code Flow с PKCE и nonce. Укажи
 make test
 make lint-chart
 make package
-docker build -t secret-manager:0.2.0 .
+docker build -t secret-manager:0.2.1 .
 helm upgrade --install manager ./chart -n security --create-namespace -f values.local.yaml
 ```
 
@@ -146,6 +146,8 @@ Ingress и Gateway направляют интерфейс, SSO и операц�
 Внешняя БД использует Secret с URI и отдельный Secret с CA. Для автоматического создания БД установите CloudNativePG и включите `cnpg.enabled`. VictoriaMetrics Operator подключается через `metrics.enabled`. Для KMS включите `kms.enabled` и укажите контейнер плагина с сокетом в `/var/run/kms`. ServiceMonitor другого оператора не требуется. [CloudNativePG TLS](https://cloudnative-pg.io/docs/devel/certificates/)
 
 ### Обновление и резервные копии
+
+При запуске сервер до минуты ждёт временно недоступный PostgreSQL. Отказ проверки TLS и неверные учётные данные останавливают запуск. Для реплики с базой на локальном диске параметры Helm `tolerations` могут увеличить время ожидания восстановления узла при `node.kubernetes.io/not-ready` и `node.kubernetes.io/unreachable`. Задайте оба допуска с эффектом `NoExecute` и подходящим `tolerationSeconds`. Для восстановления ключа после фактического рестарта используйте [Auto-Unseal](docs/linux-install.md#автоматическое-распечатывание). [Taints и tolerations в Kubernetes](https://kubernetes.io/docs/concepts/scheduling-eviction/taint-and-toleration/)
 
 Перед обновлением с 0.1.2 сделайте проверенную копию PostgreSQL и остановите старые реплики. Миграция 4 добавляет обязательный столбец для новых версий и сессий, который старый бинарник не заполняет. В режиме Shamir после запуска введите существующий кворум долей и дождитесь готовности подов. Если нужно вернуться к старому бинарнику без потери новых версий, сначала остановите сервер и откатите миграцию 4 штатной командой Goose с SQL-файлом проекта. Проверьте копию перед изменением схемы.
 
@@ -195,7 +197,7 @@ Ingress и Gateway направляют интерфейс, SSO и операц�
 
 ## Сборка релиза
 
-В GitHub Actions запустите `Kubernetes artifacts`, чтобы скачать OCI-архив для `linux/amd64` и `linux/arm64`, Helm-чарт и CycloneDX SBOM для обеих архитектур. В комплекте есть `SHA256SUMS` и его подпись Cosign. Сверьте подпись по правилам проверки вашей организации и затем выполните `sha256sum --check SHA256SUMS`. Для установки в кластер импортируйте OCI-образ в доступный ему реестр и укажите его в `image.repository`. [Проверка артефактов Cosign](https://docs.sigstore.dev/cosign/verifying/verify/)
+В GitHub Actions запустите `Kubernetes artifacts`, чтобы скачать OCI-архив, Helm-чарт, DEB, RPM, архивы для установки на Linux и CycloneDX SBOM для обеих архитектур. В комплекте есть `SHA256SUMS` и его подпись Cosign. Сверьте подпись и выполните `sha256sum --check SHA256SUMS`. Для установки в кластер импортируйте OCI-образ в доступный ему реестр и укажите его в `image.repository`. [Установка на Linux](docs/linux-install.md) · [Проверка артефактов Cosign](https://docs.sigstore.dev/cosign/verifying/verify/)
 
 В корне отдельного GitHub-репозитория workflows из `.github` выполняют тесты и lint. Ручной workflow `Release` собирает образ, отправляет его в OCI, генерирует CycloneDX SBOM через Syft, подписывает образ и аттестацию Cosign и пакует чарт с digest образа. Чарт отправляется в OCI и подписывается Cosign по собственному digest. Для регистрации этого OCI-репозитория используется [Artifact Hub](https://artifacthub.io/docs/topics/repositories/helm-charts/) и идентификатор из [шаблона](deploy/artifacthub-repo.example.yml). Локальный `make package` не обращается к реестру.
 

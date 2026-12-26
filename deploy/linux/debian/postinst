@@ -1,0 +1,18 @@
+#!/bin/sh
+set -e
+
+if [ "$1" = configure ]; then
+    systemd-sysusers /usr/lib/sysusers.d/concierge.conf
+    deb-systemd-helper unmask concierge.service >/dev/null || true
+    if deb-systemd-helper --quiet was-enabled concierge.service; then
+        deb-systemd-helper enable concierge.service >/dev/null
+    else
+        deb-systemd-helper update-state concierge.service
+    fi
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload || true
+        if [ -z "${2:-}" ]; then
+            deb-systemd-invoke start concierge.service || true
+        fi
+    fi
+fi

@@ -85,8 +85,16 @@ func serve(ctx context.Context) error {
 			return errors.New("database URL file is empty")
 		}
 	}
-	pool, err := storage.Open(startup, dsn)
+	dbStartup, cancelDBStartup := context.WithTimeout(startup, time.Minute)
+	pool, err := storage.OpenAtStartup(dbStartup, dsn)
+	cancelDBStartup()
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			return errors.New("PostgreSQL unavailable after waiting for startup")
+		}
 		return errors.New("verified PostgreSQL connection failed")
 	}
 	defer pool.Close()

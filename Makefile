@@ -1,4 +1,4 @@
-.PHONY: generate ui test build lint-chart package linux-package
+.PHONY: generate ui test build lint-chart package linux-package native-packages
 generate:
 	bash scripts/generate.sh
 
@@ -20,3 +20,6 @@ package: lint-chart
 
 linux-package: ui
 	bash scripts/package-linux.sh amd64 arm64
+
+native-packages: linux-package
+	bash scripts/package-native.sh "$$(awk '$$1 == "appVersion:" {print $$2; exit}' chart/Chart.yaml)" amd64 arm64

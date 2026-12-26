@@ -1,4 +1,6 @@
 replicaCount: 1
+# Advanced scheduling and NoExecute tolerations for manager pods.
+tolerations: []
 image:
   repository: secret-manager
   tag: ""

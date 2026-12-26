@@ -31,15 +31,28 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - run: make test
       - run: go vet ./...
-      - name: Verify native Linux package and systemd service
+      - name: Install DEB and RPM and verify systemd units
         shell: bash
         run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends rpm
           bash scripts/package-linux.sh amd64
-          bundle=$(mktemp -d)
-          tar -xzf dist/concierge-linux-amd64.tar.gz -C "$bundle"
-          "$bundle/bin/conciergectl" help
-          sudo install -m 0755 "$bundle/bin/secret-manager" /usr/local/bin/
-          systemd-analyze verify "$bundle/deploy/linux/concierge.service"
+          version=$(awk '$1 == "appVersion:" {print $2; exit}' chart/Chart.yaml)
+          bash scripts/package-native.sh "$version" amd64
+          sudo dpkg -i "dist/concierge_${version}-1_amd64.deb"
+          getent passwd concierge >/dev/null
+          /usr/bin/conciergectl help
+          systemd-analyze verify /usr/lib/systemd/system/concierge.service
+          test "$(stat -c %a /etc/concierge/credentials)" = 700
+          docker run --rm --volume "$PWD/dist:/packages:ro" rockylinux:9 \
+            bash -euc '
+              dnf install -y "/packages/concierge-$1-1.x86_64.rpm"
+              rpm -q concierge
+              getent passwd concierge >/dev/null
+              /usr/bin/conciergectl help
+              systemd-analyze verify /usr/lib/systemd/system/concierge.service
+              test "$(stat -c %a /etc/concierge/credentials)" = 700
+            ' verify "$version"
       - uses: azure/setup-helm@v4.3.0
         with:
           version: v3.20.2
@@ -97,7 +110,7 @@ jobs:
           printf '%s\n' "$base/manager_native?$tls_query" > "$tls/native-db-url"
           DATABASE_URL_FILE="$tls/native-db-url" TLS_CERT="$tls/server.crt" TLS_KEY="$tls/server.key" \
             HTTPS_ADDR=127.0.0.1:18443 METRICS_ADDR=127.0.0.1:19090 \
-            /usr/local/bin/secret-manager serve > "$tls/native.log" 2>&1 &
+            /usr/bin/secret-manager serve > "$tls/native.log" 2>&1 &
           manager_pid=$!
           for attempt in {1..20}; do
             if curl -fsS "http://127.0.0.1:19090/livez" >/dev/null 2>&1; then
